@@ -367,83 +367,188 @@ class TdKpiAssignmentController extends Controller
             'assigned_by' => auth()->id(),
         ];
 
-        $shouldGenerateAssessments = $contentId && $isHeld && $attendance;
-
-        if ($shouldGenerateAssessments) {
-            $activeAssessments = TdKpiAssessment::query()
-                ->where('training_module_id', $contentId)
-                ->where('status', 'active')
-                ->orderBy('id')
-                ->get();
-
-            if ($activeAssessments->isEmpty()) {
-                $this->syncDraftAssignment($existing, [
-                    ...$shared,
-                    'assessment_id' => null,
-                    'post_assessment_score' => null,
-                ]);
-                $this->syncTrainingRequestFromAssignment($trainingRequest, $shared);
-                $this->syncSharedAssignmentFieldsToGroup($trainingRequest, $shared);
-
-                return Redirect::back()->withErrors([
-                    'assigned_training_content_id' => 'Add an active assessment for this module',
-                ])->withInput();
-            }
-
-            DB::transaction(function () use ($existing, $shared, $activeAssessments, $trainingRequest) {
-                $usedIds = [];
-
-                foreach ($activeAssessments as $assessment) {
-                    $row = $existing->first(
-                        fn (TdKpiAssignment $a) => $a->assessment_id === $assessment->id && ! in_array($a->id, $usedIds, true)
-                    );
-
-                    if (! $row) {
-                        $row = $existing->first(
-                            fn (TdKpiAssignment $a) => $a->assessment_id === null && ! in_array($a->id, $usedIds, true)
-                        );
-                    }
-
-                    $payload = [
-                        ...$shared,
-                        'assessment_id' => $assessment->id,
-                    ];
-
-                    if ($row) {
-                        if ($row->isSubmitted()) {
-                            unset($payload['is_training_held'], $payload['attendance'], $payload['assigned_training_content_id']);
-                        }
-                        $usedIds[] = $row->id;
-                        $row->update($payload);
-                    } else {
-                        $created = TdKpiAssignment::create([
-                            ...$payload,
-                            'post_assessment_score' => null,
-                        ]);
-                        $usedIds[] = $created->id;
-                    }
-                }
-
-                $existing
-                    ->filter(fn (TdKpiAssignment $a) => ! in_array($a->id, $usedIds, true))
-                    ->each(fn (TdKpiAssignment $a) => $a->delete());
-
-                $this->syncTrainingRequestFromAssignment($trainingRequest, $shared);
-                $this->syncSharedAssignmentFieldsToGroup($trainingRequest, $shared);
-            });
-
-            return Redirect::back()->with('message', 'Assignment updated successfully!');
+        $result = $this->commitAssignmentState($existing, $trainingRequest, $shared, $contentId, $isHeld, $attendance);
+        if (! $result['ok']) {
+            return Redirect::back()->withErrors([
+                $result['field'] => $result['message'],
+            ])->withInput();
         }
 
-        $this->syncDraftAssignment($existing, [
-            ...$shared,
-            'assessment_id' => null,
-            'post_assessment_score' => null,
-        ]);
-        $this->syncTrainingRequestFromAssignment($trainingRequest, $shared);
-        $this->syncSharedAssignmentFieldsToGroup($trainingRequest, $shared);
-
         return Redirect::back()->with('message', 'Assignment updated successfully!');
+    }
+
+    public function bulkStatus(Request $request): RedirectResponse
+    {
+        if ($request->input('actual_training_start_at') === '') {
+            $request->merge(['actual_training_start_at' => null]);
+        }
+        if ($request->input('actual_training_end_at') === '') {
+            $request->merge(['actual_training_end_at' => null]);
+        }
+        if ($request->input('actual_source') === '') {
+            $request->merge(['actual_source' => null]);
+        }
+
+        $validated = $request->validate([
+            'rows' => ['required', 'array', 'min:1'],
+            'rows.*.evaluation_result_override_id' => [
+                'nullable',
+                'integer',
+                Rule::exists('evaluation_result_overrides', 'id')->where(fn ($q) => $q->where('next_action', 'training')),
+            ],
+            'rows.*.training_request_id' => ['nullable', 'integer', 'exists:training_requests,id'],
+            'field' => ['required', Rule::in(['is_training_held', 'attendance'])],
+            'value' => ['required', 'boolean'],
+            'actual_source' => ['nullable', Rule::in(['same', 'different'])],
+            'actual_training_start_at' => [
+                'nullable',
+                'date',
+                Rule::requiredIf(
+                    $request->input('field') === 'is_training_held'
+                        && $request->boolean('value')
+                        && $request->input('actual_source') === 'different'
+                ),
+            ],
+            'actual_training_end_at' => [
+                'nullable',
+                'date',
+                'after_or_equal:actual_training_start_at',
+                Rule::requiredIf(
+                    $request->input('field') === 'is_training_held'
+                        && $request->boolean('value')
+                        && $request->input('actual_source') === 'different'
+                ),
+            ],
+        ], [], [
+            'actual_training_start_at' => 'actual training start time',
+            'actual_training_end_at' => 'actual training end time',
+        ]);
+
+        $field = $validated['field'];
+        $value = $request->boolean('value');
+        $actualSource = $validated['actual_source'] ?? null;
+
+        if ($field === 'is_training_held' && $value && ! in_array($actualSource, ['same', 'different'], true)) {
+            return Redirect::back()->withErrors([
+                'actual_source' => 'Choose whether the actual times are the same as proposed or different.',
+            ])->withInput();
+        }
+
+        $uniqueRows = collect($validated['rows'])
+            ->map(function (array $row) {
+                $hasOverride = ! empty($row['evaluation_result_override_id']);
+                $hasRequest = ! empty($row['training_request_id']);
+                if ($hasOverride === $hasRequest) {
+                    return null;
+                }
+
+                if ($hasOverride) {
+                    return [
+                        'type' => 'override',
+                        'id' => (int) $row['evaluation_result_override_id'],
+                    ];
+                }
+
+                return [
+                    'type' => 'request',
+                    'id' => (int) $row['training_request_id'],
+                ];
+            })
+            ->filter()
+            ->unique(fn (array $row) => $row['type'] . ':' . $row['id'])
+            ->values();
+
+        if ($uniqueRows->isEmpty()) {
+            return Redirect::back()->with('error', 'No valid assignments were selected.');
+        }
+
+        $overrideIds = $uniqueRows->where('type', 'override')->pluck('id')->all();
+        $requestIds = $uniqueRows->where('type', 'request')->pluck('id')->all();
+
+        $overrides = EvaluationResultOverride::query()
+            ->with('employee:id,branch_id,department_id')
+            ->whereIn('id', $overrideIds)
+            ->get()
+            ->keyBy('id');
+
+        $trainingRequests = TrainingRequest::query()
+            ->with('employee:id,branch_id,department_id')
+            ->whereIn('id', $requestIds)
+            ->get()
+            ->keyBy('id');
+
+        $updated = 0;
+        $skipped = 0;
+        $skipReasons = [];
+        $processedGroupIds = [];
+
+        foreach ($uniqueRows as $row) {
+            $override = null;
+            $trainingRequest = null;
+
+            if ($row['type'] === 'override') {
+                $override = $overrides->get($row['id']);
+                if (! $override) {
+                    $skipped++;
+                    $skipReasons['missing'] = ($skipReasons['missing'] ?? 0) + 1;
+                    continue;
+                }
+            } else {
+                $trainingRequest = $trainingRequests->get($row['id']);
+                if (! $trainingRequest) {
+                    $skipped++;
+                    $skipReasons['missing'] = ($skipReasons['missing'] ?? 0) + 1;
+                    continue;
+                }
+
+                if (
+                    $field === 'is_training_held'
+                    && $trainingRequest->request_group_id
+                    && in_array((string) $trainingRequest->request_group_id, $processedGroupIds, true)
+                ) {
+                    $updated++;
+                    continue;
+                }
+            }
+
+            $result = $this->applyBulkStatusChange(
+                $override,
+                $trainingRequest,
+                $field,
+                $value,
+                $actualSource,
+                $validated['actual_training_start_at'] ?? null,
+                $validated['actual_training_end_at'] ?? null,
+            );
+
+            if ($result['status'] === 'updated') {
+                $updated++;
+                if ($field === 'is_training_held' && $trainingRequest?->request_group_id) {
+                    $processedGroupIds[] = (string) $trainingRequest->request_group_id;
+                }
+            } else {
+                $skipped++;
+                $reason = $result['reason'] ?? 'skipped';
+                $skipReasons[$reason] = ($skipReasons[$reason] ?? 0) + 1;
+            }
+        }
+
+        if ($updated === 0) {
+            $detail = $this->formatBulkSkipSummary($skipReasons);
+
+            return Redirect::back()->with(
+                'error',
+                'No assignments were updated.' . ($detail ? ' ' . $detail : '')
+            );
+        }
+
+        $message = "Updated {$updated} assignment" . ($updated === 1 ? '' : 's') . '.';
+        if ($skipped > 0) {
+            $detail = $this->formatBulkSkipSummary($skipReasons);
+            $message .= " Skipped {$skipped}." . ($detail ? ' ' . $detail : '');
+        }
+
+        return Redirect::back()->with('message', $message);
     }
 
     public function take(TdKpiAssignment $assignment): Response
@@ -700,6 +805,285 @@ class TdKpiAssignmentController extends Controller
     private function isMultiValueType(string $type): bool
     {
         return $type === 'select_multiple' || $type === 'checkbox';
+    }
+
+    /**
+     * Persist held/attendance/content state and generate assessments when needed.
+     *
+     * @param  \Illuminate\Support\Collection<int, TdKpiAssignment>  $existing
+     * @param  array<string, mixed>  $shared
+     * @return array{ok: bool, field?: string, message?: string}
+     */
+    private function commitAssignmentState(
+        $existing,
+        ?TrainingRequest $trainingRequest,
+        array $shared,
+        mixed $contentId,
+        bool $isHeld,
+        bool $attendance,
+    ): array {
+        $shouldGenerateAssessments = $contentId && $isHeld && $attendance;
+
+        if ($shouldGenerateAssessments) {
+            $activeAssessments = TdKpiAssessment::query()
+                ->where('training_module_id', $contentId)
+                ->where('status', 'active')
+                ->orderBy('id')
+                ->get();
+
+            if ($activeAssessments->isEmpty()) {
+                $this->syncDraftAssignment($existing, [
+                    ...$shared,
+                    'assessment_id' => null,
+                    'post_assessment_score' => null,
+                ]);
+                $this->syncTrainingRequestFromAssignment($trainingRequest, $shared);
+                $this->syncSharedAssignmentFieldsToGroup($trainingRequest, $shared);
+
+                return [
+                    'ok' => false,
+                    'field' => 'assigned_training_content_id',
+                    'message' => 'Add an active assessment for this module',
+                ];
+            }
+
+            DB::transaction(function () use ($existing, $shared, $activeAssessments, $trainingRequest) {
+                $usedIds = [];
+
+                foreach ($activeAssessments as $assessment) {
+                    $row = $existing->first(
+                        fn (TdKpiAssignment $a) => $a->assessment_id === $assessment->id && ! in_array($a->id, $usedIds, true)
+                    );
+
+                    if (! $row) {
+                        $row = $existing->first(
+                            fn (TdKpiAssignment $a) => $a->assessment_id === null && ! in_array($a->id, $usedIds, true)
+                        );
+                    }
+
+                    $payload = [
+                        ...$shared,
+                        'assessment_id' => $assessment->id,
+                    ];
+
+                    if ($row) {
+                        if ($row->isSubmitted()) {
+                            unset($payload['is_training_held'], $payload['attendance'], $payload['assigned_training_content_id']);
+                        }
+                        $usedIds[] = $row->id;
+                        $row->update($payload);
+                    } else {
+                        $created = TdKpiAssignment::create([
+                            ...$payload,
+                            'post_assessment_score' => null,
+                        ]);
+                        $usedIds[] = $created->id;
+                    }
+                }
+
+                $existing
+                    ->filter(fn (TdKpiAssignment $a) => ! in_array($a->id, $usedIds, true))
+                    ->each(fn (TdKpiAssignment $a) => $a->delete());
+
+                $this->syncTrainingRequestFromAssignment($trainingRequest, $shared);
+                $this->syncSharedAssignmentFieldsToGroup($trainingRequest, $shared);
+            });
+
+            return ['ok' => true];
+        }
+
+        $this->syncDraftAssignment($existing, [
+            ...$shared,
+            'assessment_id' => null,
+            'post_assessment_score' => null,
+        ]);
+        $this->syncTrainingRequestFromAssignment($trainingRequest, $shared);
+        $this->syncSharedAssignmentFieldsToGroup($trainingRequest, $shared);
+
+        return ['ok' => true];
+    }
+
+    /**
+     * @return array{status: 'updated'|'skipped', reason?: string}
+     */
+    private function applyBulkStatusChange(
+        ?EvaluationResultOverride $override,
+        ?TrainingRequest $trainingRequest,
+        string $field,
+        bool $value,
+        ?string $actualSource,
+        mixed $actualTrainingStartAtInput,
+        mixed $actualTrainingEndAtInput,
+    ): array {
+        $existing = TdKpiAssignment::query()
+            ->when(
+                $override,
+                fn ($q) => $q->where('evaluation_result_override_id', $override->id),
+                fn ($q) => $q->where('training_request_id', $trainingRequest->id)
+            )
+            ->orderBy('id')
+            ->get();
+
+        $groupAssignments = $trainingRequest
+            ? TdKpiAssignment::query()
+                ->whereIn('training_request_id', $trainingRequest->groupMemberIds())
+                ->orderBy('id')
+                ->get()
+            : $existing;
+
+        $first = $existing->first();
+        $groupFirst = $groupAssignments->first(
+            fn (TdKpiAssignment $assignment) => $assignment->proposed_training_start_at !== null
+        ) ?? $first;
+
+        $contentId = $groupFirst?->assigned_training_content_id ?? $first?->assigned_training_content_id;
+        $proposedStart = $groupFirst?->proposed_training_start_at ?? $first?->proposed_training_start_at;
+        $proposedEnd = $groupFirst?->proposed_training_end_at ?? $first?->proposed_training_end_at;
+        $trainingTypeId = $groupFirst?->training_type_id
+            ?? $first?->training_type_id
+            ?? $override?->training_type_id
+            ?? $trainingRequest?->training_type_id;
+
+        $assessmentsGenerated = $existing->contains(fn (TdKpiAssignment $a) => $a->assessment_id !== null);
+        $groupContentLocked = $groupAssignments->contains(fn (TdKpiAssignment $a) => $a->assessment_id !== null);
+        $isHeld = (bool) ($first?->is_training_held ?? ($trainingRequest?->status === TrainingRequest::STATUS_HELD));
+        $attendance = (bool) ($first?->attendance ?? false);
+        $actualTrainingStartAt = $first?->actual_training_start_at
+            ?? $groupFirst?->actual_training_start_at
+            ?? $trainingRequest?->coordinator_actual_start_at;
+        $actualTrainingEndAt = $first?->actual_training_end_at
+            ?? $groupFirst?->actual_training_end_at
+            ?? $trainingRequest?->coordinator_actual_end_at;
+
+        if ($field === 'is_training_held') {
+            if ($groupContentLocked && ! $value) {
+                return ['status' => 'skipped', 'reason' => 'locked'];
+            }
+
+            if ($value) {
+                if (! $contentId) {
+                    return ['status' => 'skipped', 'reason' => 'missing_content'];
+                }
+                if (! $proposedStart || ! $proposedEnd) {
+                    return ['status' => 'skipped', 'reason' => 'missing_proposed'];
+                }
+
+                $isHeld = true;
+                if ($actualSource === 'same') {
+                    $actualTrainingStartAt = $proposedStart;
+                    $actualTrainingEndAt = $proposedEnd;
+                } elseif ($actualSource === 'different') {
+                    $actualTrainingStartAt = $actualTrainingStartAtInput;
+                    $actualTrainingEndAt = $actualTrainingEndAtInput;
+                } else {
+                    return ['status' => 'skipped', 'reason' => 'missing_actual'];
+                }
+
+                if (! $actualTrainingStartAt || ! $actualTrainingEndAt) {
+                    return ['status' => 'skipped', 'reason' => 'missing_actual'];
+                }
+            } else {
+                $isHeld = false;
+                $attendance = false;
+                $actualTrainingStartAt = null;
+                $actualTrainingEndAt = null;
+            }
+        } else {
+            if ($assessmentsGenerated && ! $value) {
+                return ['status' => 'skipped', 'reason' => 'locked'];
+            }
+
+            if ($value) {
+                if (! $isHeld) {
+                    return ['status' => 'skipped', 'reason' => 'not_held'];
+                }
+                if (! $contentId) {
+                    return ['status' => 'skipped', 'reason' => 'missing_content'];
+                }
+                if (! $proposedStart || ! $proposedEnd) {
+                    return ['status' => 'skipped', 'reason' => 'missing_proposed'];
+                }
+                if (! $actualTrainingStartAt || ! $actualTrainingEndAt) {
+                    return ['status' => 'skipped', 'reason' => 'missing_actual'];
+                }
+            }
+
+            $attendance = $value;
+            if ($assessmentsGenerated) {
+                $attendance = true;
+            }
+        }
+
+        if (($isHeld || $attendance) && ! $contentId) {
+            return ['status' => 'skipped', 'reason' => 'missing_content'];
+        }
+
+        if (($isHeld || $attendance) && (! $proposedStart || ! $proposedEnd)) {
+            return ['status' => 'skipped', 'reason' => 'missing_proposed'];
+        }
+
+        $employee = $override?->employee ?? $trainingRequest?->employee;
+        $fiscal = $this->resolveFiscalPeriod($override, $trainingRequest, $existing);
+        if ($fiscal instanceof RedirectResponse) {
+            return ['status' => 'skipped', 'reason' => 'missing_fiscal'];
+        }
+
+        [$fiscalYearId, $fiscalMonthId] = $fiscal;
+
+        $shared = [
+            'evaluation_result_override_id' => $override?->id,
+            'training_request_id' => $trainingRequest?->id,
+            'employee_id' => $override?->employee_id ?? $trainingRequest?->employee_id,
+            'fiscal_year_id' => $fiscalYearId,
+            'fiscal_month_id' => $fiscalMonthId,
+            'branch_id' => $employee?->branch_id,
+            'department_id' => $employee?->department_id,
+            'training_type_id' => $trainingTypeId,
+            'assigned_training_content_id' => $contentId,
+            'proposed_training_start_at' => $proposedStart,
+            'proposed_training_end_at' => $proposedEnd,
+            'actual_training_start_at' => $isHeld ? $actualTrainingStartAt : null,
+            'actual_training_end_at' => $isHeld ? $actualTrainingEndAt : null,
+            'is_training_held' => $isHeld,
+            'attendance' => $attendance,
+            'assigned_by' => auth()->id(),
+        ];
+
+        $result = $this->commitAssignmentState($existing, $trainingRequest, $shared, $contentId, $isHeld, $attendance);
+        if (! $result['ok']) {
+            return ['status' => 'skipped', 'reason' => 'missing_assessment'];
+        }
+
+        return ['status' => 'updated'];
+    }
+
+    /**
+     * @param  array<string, int>  $skipReasons
+     */
+    private function formatBulkSkipSummary(array $skipReasons): string
+    {
+        if ($skipReasons === []) {
+            return '';
+        }
+
+        $labels = [
+            'locked' => 'already locked',
+            'missing_content' => 'missing training content',
+            'missing_proposed' => 'missing proposed times',
+            'missing_actual' => 'missing actual times',
+            'not_held' => 'training not held',
+            'missing_assessment' => 'missing active assessment',
+            'missing_fiscal' => 'missing fiscal period',
+            'missing' => 'not found',
+        ];
+
+        $parts = [];
+        foreach ($skipReasons as $reason => $count) {
+            $label = $labels[$reason] ?? $reason;
+            $parts[] = "{$count} {$label}";
+        }
+
+        return 'Reasons: ' . implode(', ', $parts) . '.';
     }
 
     /**

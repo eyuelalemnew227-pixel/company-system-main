@@ -2,6 +2,7 @@ import InputError from '@/components/input-error';
 import TablePagination from '@/components/table-pagination';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -17,6 +18,21 @@ import { type TdKpiAssignmentRow, type TdKpiOption } from '@/types/td-kpi-assign
 import { Head, Link, router, useForm, usePage } from '@inertiajs/react';
 import { StickyNote } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+
+type BulkField = 'is_training_held' | 'attendance';
+type BulkActualSource = '' | 'same' | 'different';
+
+function selectionKey(row: TdKpiAssignmentRow) {
+	if (row.override_id) return `override:${row.override_id}`;
+	return `request:${row.training_request_id}`;
+}
+
+function toBulkRowPayload(row: TdKpiAssignmentRow) {
+	if (row.override_id) {
+		return { evaluation_result_override_id: row.override_id };
+	}
+	return { training_request_id: row.training_request_id };
+}
 
 const breadcrumbs: BreadcrumbItem[] = [
 	{ title: 'TD KPI', href: '/training/td-kpi/assignments' },
@@ -104,12 +120,24 @@ export default function AssignmentsIndex({
 	trainingModules = [],
 	request,
 }: PageProps) {
-	const { flash } = usePage<{ flash: { message?: string; error?: string } }>().props;
+	const { flash, errors: pageErrors } = usePage<{
+		flash: { message?: string; error?: string };
+		errors?: Record<string, string>;
+	}>().props;
 	const { triggerPopup, PopupComponent } = usePopup();
 	const { can } = usePermission();
 	const [search, setSearch] = useState(request?.search ?? '');
 	const [editRow, setEditRow] = useState<TdKpiAssignmentRow | null>(null);
 	const [changeOpen, setChangeOpen] = useState(false);
+	const [selectedMap, setSelectedMap] = useState<
+		Record<string, { evaluation_result_override_id?: number; training_request_id?: number | null }>
+	>({});
+	const [bulkField, setBulkField] = useState<BulkField>('is_training_held');
+	const [bulkValue, setBulkValue] = useState<'yes' | 'no'>('yes');
+	const [bulkActualSource, setBulkActualSource] = useState<BulkActualSource>('same');
+	const [bulkActualStart, setBulkActualStart] = useState('');
+	const [bulkActualEnd, setBulkActualEnd] = useState('');
+	const [bulkProcessing, setBulkProcessing] = useState(false);
 
 	const sortedTypes = useMemo(
 		() => [...trainingTypes].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })),
@@ -119,6 +147,14 @@ export default function AssignmentsIndex({
 		() => [...trainingModules].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })),
 		[trainingModules],
 	);
+	const pageSelectionKeys = useMemo(
+		() => Array.from(new Set(rows.data.map((row) => selectionKey(row)))),
+		[rows.data],
+	);
+	const selectedKeys = useMemo(() => Object.keys(selectedMap), [selectedMap]);
+	const allPageSelected = pageSelectionKeys.length > 0 && pageSelectionKeys.every((key) => key in selectedMap);
+	const selectedCount = selectedKeys.length;
+	const showBulkActualTimes = bulkField === 'is_training_held' && bulkValue === 'yes';
 
 	const { data, setData, put, processing, errors, reset, clearErrors } = useForm({
 		evaluation_result_override_id: '',
@@ -159,6 +195,79 @@ export default function AssignmentsIndex({
 		const params: Record<string, string> = {};
 		if (search) params.search = search;
 		router.get('/training/td-kpi/assignments', params, { preserveState: true, replace: true });
+	}
+
+	function toggleRowSelection(row: TdKpiAssignmentRow, checked: boolean) {
+		const key = selectionKey(row);
+		setSelectedMap((prev) => {
+			if (checked) {
+				return { ...prev, [key]: toBulkRowPayload(row) };
+			}
+			const next = { ...prev };
+			delete next[key];
+			return next;
+		});
+	}
+
+	function toggleSelectAll(checked: boolean) {
+		setSelectedMap((prev) => {
+			if (checked) {
+				const next = { ...prev };
+				for (const row of rows.data) {
+					next[selectionKey(row)] = toBulkRowPayload(row);
+				}
+				return next;
+			}
+			const next = { ...prev };
+			for (const key of pageSelectionKeys) {
+				delete next[key];
+			}
+			return next;
+		});
+	}
+
+	function clearBulkForm() {
+		setBulkField('is_training_held');
+		setBulkValue('yes');
+		setBulkActualSource('same');
+		setBulkActualStart('');
+		setBulkActualEnd('');
+	}
+
+	function submitBulkStatus() {
+		if (selectedCount === 0 || bulkProcessing) return;
+
+		if (showBulkActualTimes && !bulkActualSource) {
+			triggerPopup('Error', 'Choose whether the actual times are the same as proposed or different.', 'error');
+			return;
+		}
+		if (showBulkActualTimes && bulkActualSource === 'different' && (!bulkActualStart || !bulkActualEnd)) {
+			triggerPopup('Error', 'Set the actual training start and end times.', 'error');
+			return;
+		}
+
+		setBulkProcessing(true);
+		router.put(
+			'/training/td-kpi/assignments/bulk-status',
+			{
+				rows: Object.values(selectedMap),
+				field: bulkField,
+				value: bulkValue === 'yes',
+				actual_source: showBulkActualTimes ? bulkActualSource : null,
+				actual_training_start_at:
+					showBulkActualTimes && bulkActualSource === 'different' ? bulkActualStart : null,
+				actual_training_end_at:
+					showBulkActualTimes && bulkActualSource === 'different' ? bulkActualEnd : null,
+			},
+			{
+				preserveScroll: true,
+				onSuccess: () => {
+					setSelectedMap({});
+					clearBulkForm();
+				},
+				onFinish: () => setBulkProcessing(false),
+			},
+		);
 	}
 
 	function openEdit(row: TdKpiAssignmentRow) {
@@ -267,7 +376,7 @@ export default function AssignmentsIndex({
 		});
 	}
 
-	const canEdit = can('training.td_kpi.assignments.create') || can('training.td_kpi.assignments.view');
+	const canEdit = can('training.td_kpi.assignments.edit');
 
 	return (
 		<AppLayout breadcrumbs={breadcrumbs}>
@@ -302,10 +411,130 @@ export default function AssignmentsIndex({
 					</CardHeader>
 					<hr />
 					<CardContent>
+						{canEdit && selectedCount > 0 && (
+							<div className="mb-4 space-y-3 rounded-md border bg-muted/30 p-3">
+								<div className="flex flex-wrap items-end gap-3">
+									<p className="text-sm font-medium">{selectedCount} selected</p>
+									<div className="min-w-[180px]">
+										<Label>Column</Label>
+										<Select
+											value={bulkField}
+											onValueChange={(value: BulkField) => {
+												setBulkField(value);
+												if (value === 'attendance') {
+													setBulkActualSource('same');
+													setBulkActualStart('');
+													setBulkActualEnd('');
+												}
+											}}
+										>
+											<SelectTrigger>
+												<SelectValue />
+											</SelectTrigger>
+											<SelectContent>
+												<SelectItem value="is_training_held">Is Training Held</SelectItem>
+												<SelectItem value="attendance">Attendance</SelectItem>
+											</SelectContent>
+										</Select>
+									</div>
+									<div className="min-w-[120px]">
+										<Label>Value</Label>
+										<Select value={bulkValue} onValueChange={(value: 'yes' | 'no') => setBulkValue(value)}>
+											<SelectTrigger>
+												<SelectValue />
+											</SelectTrigger>
+											<SelectContent>
+												<SelectItem value="yes">Yes</SelectItem>
+												<SelectItem value="no">No</SelectItem>
+											</SelectContent>
+										</Select>
+									</div>
+									<Button type="button" onClick={submitBulkStatus} disabled={bulkProcessing}>
+										{bulkProcessing ? 'Updating...' : 'Apply'}
+									</Button>
+									<Button
+										type="button"
+										variant="outline"
+										onClick={() => {
+											setSelectedMap({});
+											clearBulkForm();
+										}}
+										disabled={bulkProcessing}
+									>
+										Clear
+									</Button>
+								</div>
+								{showBulkActualTimes && (
+									<div className="space-y-3 rounded-md border bg-background p-3">
+										<div className="min-w-[220px] max-w-sm">
+											<Label>Actual training times</Label>
+											<Select
+												value={bulkActualSource || undefined}
+												onValueChange={(value: 'same' | 'different') => {
+													setBulkActualSource(value);
+													if (value === 'same') {
+														setBulkActualStart('');
+														setBulkActualEnd('');
+													}
+												}}
+											>
+												<SelectTrigger>
+													<SelectValue placeholder="Choose actual times" />
+												</SelectTrigger>
+												<SelectContent>
+													<SelectItem value="same">Same as proposed</SelectItem>
+													<SelectItem value="different">Different times</SelectItem>
+												</SelectContent>
+											</Select>
+											<InputError message={pageErrors?.actual_source} />
+										</div>
+										{bulkActualSource === 'different' && (
+											<div className="grid gap-4 sm:grid-cols-2">
+												<div>
+													<Label htmlFor="bulk_actual_training_start_at">Actual training start</Label>
+													<Input
+														id="bulk_actual_training_start_at"
+														type="datetime-local"
+														value={bulkActualStart}
+														onChange={(e) => setBulkActualStart(e.target.value)}
+														required
+													/>
+													<InputError message={pageErrors?.actual_training_start_at} />
+												</div>
+												<div>
+													<Label htmlFor="bulk_actual_training_end_at">Actual training end</Label>
+													<Input
+														id="bulk_actual_training_end_at"
+														type="datetime-local"
+														value={bulkActualEnd}
+														onChange={(e) => setBulkActualEnd(e.target.value)}
+														required
+													/>
+													<InputError message={pageErrors?.actual_training_end_at} />
+												</div>
+											</div>
+										)}
+										<p className="text-xs text-muted-foreground">
+											Same as proposed uses each row&apos;s own proposed times. Different times applies
+											one start/end to all selected rows.
+										</p>
+									</div>
+								)}
+							</div>
+						)}
 						<div className="overflow-x-auto">
 							<Table>
 								<TableHeader className="bg-slate-500 dark:bg-slate-700">
 									<TableRow>
+										{canEdit && (
+											<TableHead className="w-10 font-bold text-white">
+												<Checkbox
+													checked={allPageSelected}
+													onCheckedChange={(checked) => toggleSelectAll(checked === true)}
+													aria-label="Select all on this page"
+												/>
+											</TableHead>
+										)}
 										<TableHead className="font-bold text-white">Name</TableHead>
 										<TableHead className="font-bold text-white">Branch</TableHead>
 										<TableHead className="font-bold text-white">Department</TableHead>
@@ -326,6 +555,15 @@ export default function AssignmentsIndex({
 											key={row.row_key}
 											className="odd:bg-slate-100 dark:odd:bg-slate-800"
 										>
+											{canEdit && (
+												<TableCell>
+													<Checkbox
+														checked={selectionKey(row) in selectedMap}
+														onCheckedChange={(checked) => toggleRowSelection(row, checked === true)}
+														aria-label={`Select ${row.employee_name || 'assignment'}`}
+													/>
+												</TableCell>
+											)}
 											<TableCell>
 												<div className="font-medium">{row.employee_name || '—'}</div>
 												<div className="text-xs text-muted-foreground">{row.employee_code}</div>
