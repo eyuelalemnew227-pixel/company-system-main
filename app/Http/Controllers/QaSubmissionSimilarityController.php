@@ -49,14 +49,15 @@ class QaSubmissionSimilarityController extends Controller
             ? (string) $request->input('fiscal_month_id', 'all')
             : ($currentFiscalMonth?->id ? (string) $currentFiscalMonth->id : 'all');
 
-        $baseQuery = FormSubmission::query()
+        $qaQuery = FormSubmission::query()
+            ->where('is_qa_manager', true)
             ->whereHas('formVersion.form', fn ($q) => $q->whereIn('form_type', ['1', '2']));
 
         // 1) Fiscal window first — largest cut.
         if ($monthFilter !== 'all' && ctype_digit($monthFilter)) {
             $month = $fiscalMonths->firstWhere('id', (int) $monthFilter);
             if ($month) {
-                $baseQuery->whereBetween('created_at', [
+                $qaQuery->whereBetween('created_at', [
                     Carbon::parse($month->gregorian_start_date)->startOfDay(),
                     Carbon::parse($month->gregorian_end_date)->endOfDay(),
                 ]);
@@ -64,116 +65,135 @@ class QaSubmissionSimilarityController extends Controller
         } elseif ($yearFilter !== 'all' && ctype_digit($yearFilter)) {
             $year = $fiscalYears->firstWhere('id', (int) $yearFilter);
             if ($year) {
-                $baseQuery->whereBetween('created_at', [
+                $qaQuery->whereBetween('created_at', [
                     Carbon::parse($year->gregorian_start_date)->startOfDay(),
                     Carbon::parse($year->gregorian_end_date)->endOfDay(),
                 ]);
             }
         }
 
-        // Must include FK columns (form_input_type_id, form_section_id) or nested relations stay null.
-        // local_id is required to align answers across different form versions.
-        $answerRelations = [
-            'formVersion:id,form_id',
-            'formVersion.form:id,title,form_type',
-            'answers:id,form_submission_id,form_question_id,sub_question_identifier,value_text,value_boolean',
-            'answers.question:id,form_section_id,form_input_type_id,order_index,label,local_id',
-            'answers.question.inputType:id,type_identifier',
-            'answers.question.section:id,order_index',
-        ];
-
-        // 2–3) Split QA vs inspector after form_type + date.
-        $qaSubmissions = (clone $baseQuery)
-            ->where('is_qa_manager', true)
-            ->with($answerRelations)
+        // Load QA first (small set). Inspectors are loaded only for matching form + day windows.
+        $qaSubmissions = $qaQuery
+            ->with($this->similarityIndexRelations())
             ->orderBy('created_at')
-            ->get();
-
-        $inspectorSubmissions = (clone $baseQuery)
-            ->where('is_qa_manager', false)
-            ->with($answerRelations)
-            ->orderBy('created_at')
-            ->get();
-
-        $employeeIds = [];
-        foreach ($qaSubmissions->concat($inspectorSubmissions) as $submission) {
-            $employeeId = $this->firstEmployeeLookupId($submission);
-            if ($employeeId) {
-                $employeeIds[] = $employeeId;
-            }
-        }
-
-        $employees = $employeeIds === []
-            ? collect()
-            : Employee::query()
-                ->whereIn('id', array_values(array_unique($employeeIds)))
-                ->get(['id', 'first_name', 'last_name', 'department_id', 'branch_id'])
-                ->keyBy('id');
-
-        $branches = Branch::pluck('name', 'id');
-        $departments = Department::pluck('name', 'id');
-
-        $inspectorsByKey = [];
-        foreach ($inspectorSubmissions as $inspector) {
-            $key = $this->pairKey($inspector);
-            if ($key === null) {
-                continue;
-            }
-            $inspectorsByKey[$key][] = $inspector;
-        }
+            ->get(['id', 'form_version_id', 'is_qa_manager', 'created_at']);
 
         $rows = [];
-        foreach ($qaSubmissions as $qa) {
-            $key = $this->pairKey($qa);
-            if ($key === null || empty($inspectorsByKey[$key])) {
-                continue;
+        $branches = Branch::pluck('name', 'id');
+        $departments = Department::pluck('name', 'id');
+        $employees = collect();
+
+        if ($qaSubmissions->isNotEmpty()) {
+            $formIds = $qaSubmissions
+                ->map(fn (FormSubmission $submission) => $submission->formVersion?->form_id)
+                ->filter()
+                ->map(fn ($id) => (int) $id)
+                ->unique()
+                ->values()
+                ->all();
+
+            $qaDays = $qaSubmissions
+                ->map(fn (FormSubmission $submission) => optional($submission->created_at)?->toDateString())
+                ->filter()
+                ->unique()
+                ->values();
+
+            $inspectorSubmissions = collect();
+            if ($formIds !== [] && $qaDays->isNotEmpty()) {
+                $inspectorQuery = FormSubmission::query()
+                    ->where('is_qa_manager', false)
+                    ->whereHas('formVersion', fn ($q) => $q->whereIn('form_id', $formIds))
+                    ->where(function ($query) use ($qaDays) {
+                        foreach ($qaDays as $day) {
+                            $query->orWhereBetween('created_at', [
+                                Carbon::parse($day)->startOfDay(),
+                                Carbon::parse($day)->endOfDay(),
+                            ]);
+                        }
+                    });
+
+                $inspectorSubmissions = $inspectorQuery
+                    ->with($this->similarityIndexRelations())
+                    ->orderBy('created_at')
+                    ->get(['id', 'form_version_id', 'is_qa_manager', 'created_at']);
             }
 
-            $inspector = $this->closestInTime($qa, $inspectorsByKey[$key]);
-            if (! $inspector) {
-                continue;
-            }
-
-            $formType = (string) ($qa->formVersion?->form?->form_type ?? '');
-            $similarity = $this->compareAnswers($qa, $inspector);
-
-            $branchName = '—';
-            $departmentName = '—';
-            $employeeName = '—';
-
-            if ($formType === '1') {
-                $branchId = $this->firstBranchLookupId($qa);
-                $branchName = $branchId && isset($branches[$branchId]) ? $branches[$branchId] : '—';
-            } else {
-                $employeeId = $this->firstEmployeeLookupId($qa);
-                $employee = $employeeId ? $employees->get($employeeId) : null;
-                if ($employee) {
-                    $employeeName = trim($employee->first_name . ' ' . $employee->last_name) ?: ('Employee #' . $employee->id);
-                    $branchName = $employee->branch_id && isset($branches[$employee->branch_id])
-                        ? $branches[$employee->branch_id]
-                        : '—';
-                    $departmentName = $employee->department_id && isset($departments[$employee->department_id])
-                        ? $departments[$employee->department_id]
-                        : '—';
+            $employeeIds = [];
+            foreach ($qaSubmissions->concat($inspectorSubmissions) as $submission) {
+                $employeeId = $this->firstEmployeeLookupId($submission);
+                if ($employeeId) {
+                    $employeeIds[] = $employeeId;
                 }
             }
 
-            $rows[] = [
-                'qa_submission_id' => $qa->id,
-                'inspector_submission_id' => $inspector->id,
-                'branch_name' => $branchName,
-                'department_name' => $departmentName,
-                'employee_name' => $employeeName,
-                'form_id' => $qa->formVersion?->form_id,
-                'form_title' => $qa->formVersion?->form?->title ?? 'Unknown form',
-                'form_type' => $formType,
-                'form_type_label' => $formType === '1' ? 'Type 1' : ($formType === '2' ? 'Type 2' : $formType),
-                'similar_questions' => $similarity['shared_count'],
-                'match_count' => $similarity['match_count'],
-                'similarity_percent' => $similarity['percent'],
-                'qa_submitted_at' => optional($qa->created_at)?->toDateTimeString(),
-                'inspector_submitted_at' => optional($inspector->created_at)?->toDateTimeString(),
-            ];
+            $employees = $employeeIds === []
+                ? collect()
+                : Employee::query()
+                    ->whereIn('id', array_values(array_unique($employeeIds)))
+                    ->get(['id', 'first_name', 'last_name', 'department_id', 'branch_id'])
+                    ->keyBy('id');
+
+            $inspectorsByKey = [];
+            foreach ($inspectorSubmissions as $inspector) {
+                $key = $this->pairKey($inspector);
+                if ($key === null) {
+                    continue;
+                }
+                $inspectorsByKey[$key][] = $inspector;
+            }
+
+            foreach ($qaSubmissions as $qa) {
+                $key = $this->pairKey($qa);
+                if ($key === null || empty($inspectorsByKey[$key])) {
+                    continue;
+                }
+
+                $inspector = $this->closestInTime($qa, $inspectorsByKey[$key]);
+                if (! $inspector) {
+                    continue;
+                }
+
+                $formType = (string) ($qa->formVersion?->form?->form_type ?? '');
+                $similarity = $this->compareAnswers($qa, $inspector);
+
+                $branchName = '—';
+                $departmentName = '—';
+                $employeeName = '—';
+
+                if ($formType === '1') {
+                    $branchId = $this->firstBranchLookupId($qa);
+                    $branchName = $branchId && isset($branches[$branchId]) ? $branches[$branchId] : '—';
+                } else {
+                    $employeeId = $this->firstEmployeeLookupId($qa);
+                    $employee = $employeeId ? $employees->get($employeeId) : null;
+                    if ($employee) {
+                        $employeeName = trim($employee->first_name . ' ' . $employee->last_name) ?: ('Employee #' . $employee->id);
+                        $branchName = $employee->branch_id && isset($branches[$employee->branch_id])
+                            ? $branches[$employee->branch_id]
+                            : '—';
+                        $departmentName = $employee->department_id && isset($departments[$employee->department_id])
+                            ? $departments[$employee->department_id]
+                            : '—';
+                    }
+                }
+
+                $rows[] = [
+                    'qa_submission_id' => $qa->id,
+                    'inspector_submission_id' => $inspector->id,
+                    'branch_name' => $branchName,
+                    'department_name' => $departmentName,
+                    'employee_name' => $employeeName,
+                    'form_id' => $qa->formVersion?->form_id,
+                    'form_title' => $qa->formVersion?->form?->title ?? 'Unknown form',
+                    'form_type' => $formType,
+                    'form_type_label' => $formType === '1' ? 'Type 1' : ($formType === '2' ? 'Type 2' : $formType),
+                    'similar_questions' => $similarity['shared_count'],
+                    'match_count' => $similarity['match_count'],
+                    'similarity_percent' => $similarity['percent'],
+                    'qa_submitted_at' => optional($qa->created_at)?->toDateTimeString(),
+                    'inspector_submitted_at' => optional($inspector->created_at)?->toDateTimeString(),
+                ];
+            }
         }
 
         $rows = collect($rows)
@@ -288,6 +308,35 @@ class QaSubmissionSimilarityController extends Controller
             'qa_submission_id' => $qaSubmission->id,
             'inspector_submission_id' => $inspectorSubmission->id,
         ]);
+    }
+
+    /**
+     * Relations needed for index pairing + similarity. Only load answer types used by
+     * pairKey/compareAnswers (select_one, branch_lookup, employee_lookup).
+     *
+     * @return array<string, mixed>
+     */
+    private function similarityIndexRelations(): array
+    {
+        return [
+            'formVersion:id,form_id',
+            'formVersion.form:id,title,form_type',
+            'answers' => function ($query) {
+                $query->select([
+                    'id',
+                    'form_submission_id',
+                    'form_question_id',
+                    'sub_question_identifier',
+                    'value_text',
+                    'value_boolean',
+                ])->whereHas('question.inputType', function ($typeQuery) {
+                    $typeQuery->whereIn('type_identifier', ['select_one', 'branch_lookup', 'employee_lookup']);
+                });
+            },
+            'answers.question:id,form_section_id,form_input_type_id,order_index,label,local_id',
+            'answers.question.inputType:id,type_identifier',
+            'answers.question.section:id,order_index',
+        ];
     }
 
     /**
