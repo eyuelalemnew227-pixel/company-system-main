@@ -390,7 +390,7 @@ class TdKpiAssignmentController extends Controller
         }
 
         $validated = $request->validate([
-            'rows' => ['required', 'array', 'min:1'],
+            'rows' => ['required', 'array', 'min:1', 'max:100'],
             'rows.*.evaluation_result_override_id' => [
                 'nullable',
                 'integer',
@@ -883,7 +883,13 @@ class TdKpiAssignmentController extends Controller
 
                 $existing
                     ->filter(fn (TdKpiAssignment $a) => ! in_array($a->id, $usedIds, true))
-                    ->each(fn (TdKpiAssignment $a) => $a->delete());
+                    ->each(function (TdKpiAssignment $a) {
+                        // Never remove submitted assessment attempts when regenerating rows.
+                        if ($a->isSubmitted()) {
+                            return;
+                        }
+                        $a->delete();
+                    });
 
                 $this->syncTrainingRequestFromAssignment($trainingRequest, $shared);
                 $this->syncSharedAssignmentFieldsToGroup($trainingRequest, $shared);

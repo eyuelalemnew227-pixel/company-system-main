@@ -244,6 +244,13 @@ class QaSubmissionSimilarityController extends Controller
         $qaSubmission->load($detailRelations);
         $inspectorSubmission->load($detailRelations);
 
+        // Ensure the pair is a valid same-day/form/subject match, not arbitrary IDs.
+        $qaKey = $this->pairKey($qaSubmission);
+        $inspectorKey = $this->pairKey($inspectorSubmission);
+        if ($qaKey === null || $inspectorKey === null || $qaKey !== $inspectorKey) {
+            abort(404, 'Invalid QA / inspector submission pair.');
+        }
+
         $employeeIds = array_values(array_filter([
             $this->firstEmployeeLookupId($qaSubmission),
             $this->firstEmployeeLookupId($inspectorSubmission),
