@@ -9,6 +9,7 @@ use App\Models\FiscalMonth;
 use App\Models\FiscalYear;
 use App\Models\FormSubmission;
 use App\Models\FormSubmissionAnswer;
+use App\Services\ChecklistScoringService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Pagination\LengthAwarePaginator;
@@ -168,6 +169,7 @@ class QaSubmissionSimilarityController extends Controller
                 'form_type' => $formType,
                 'form_type_label' => $formType === '1' ? 'Type 1' : ($formType === '2' ? 'Type 2' : $formType),
                 'similar_questions' => $similarity['shared_count'],
+                'match_count' => $similarity['match_count'],
                 'similarity_percent' => $similarity['percent'],
                 'qa_submitted_at' => optional($qa->created_at)?->toDateTimeString(),
                 'inspector_submitted_at' => optional($inspector->created_at)?->toDateTimeString(),
@@ -210,6 +212,205 @@ class QaSubmissionSimilarityController extends Controller
                 'fiscal_month_id' => $monthFilter,
             ],
         ]);
+    }
+
+    public function show(
+        Request $request,
+        FormSubmission $qaSubmission,
+        FormSubmission $inspectorSubmission,
+        ChecklistScoringService $scoringService,
+    ): Response {
+        $user = $request->user();
+        if (! $user || ! $user->can('submit form as qa manager')) {
+            abort(403, 'Only QA managers can access submission similarity monitoring.');
+        }
+
+        if (! $qaSubmission->is_qa_manager || $inspectorSubmission->is_qa_manager) {
+            abort(404, 'Invalid QA / inspector submission pair.');
+        }
+
+        $detailRelations = [
+            'user:id,name',
+            'formVersion:id,form_id',
+            'formVersion.form:id,title,form_type',
+            'formVersion.sections:id,form_version_id,weight,order_index',
+            'answers:id,form_submission_id,form_question_id,sub_question_identifier,value_text,value_boolean',
+            'answers.question:id,form_section_id,form_input_type_id,order_index,label,local_id,weight',
+            'answers.question.inputType:id,type_identifier',
+            'answers.question.section:id,order_index,weight',
+            'answers.question.choices:id,form_question_id,value,label',
+        ];
+
+        $qaSubmission->load($detailRelations);
+        $inspectorSubmission->load($detailRelations);
+
+        $employeeIds = array_values(array_filter([
+            $this->firstEmployeeLookupId($qaSubmission),
+            $this->firstEmployeeLookupId($inspectorSubmission),
+        ]));
+
+        $employees = $employeeIds === []
+            ? collect()
+            : Employee::query()
+                ->whereIn('id', $employeeIds)
+                ->get(['id', 'first_name', 'last_name', 'employee_code', 'department_id', 'branch_id'])
+                ->keyBy('id');
+
+        $scoringService->calculateEmployeeScores($qaSubmission, $employees);
+        $scoringService->attachLookupSubjectScore($qaSubmission, $employees);
+        $scoringService->calculateEmployeeScores($inspectorSubmission, $employees);
+        $scoringService->attachLookupSubjectScore($inspectorSubmission, $employees);
+
+        $comparison = $this->detailedComparison($qaSubmission, $inspectorSubmission);
+        $similarity = $this->compareAnswers($qaSubmission, $inspectorSubmission);
+
+        return Inertia::render('Forms/QaSimilarity/Show', [
+            'form_title' => $qaSubmission->formVersion?->form?->title
+                ?? $inspectorSubmission->formVersion?->form?->title
+                ?? 'Unknown form',
+            'form_type' => (string) ($qaSubmission->formVersion?->form?->form_type ?? ''),
+            'similarity_percent' => $similarity['percent'],
+            'similar_questions' => $similarity['shared_count'],
+            'match_count' => $similarity['match_count'],
+            'mismatch_count' => max(0, $similarity['shared_count'] - $similarity['match_count']),
+            'metadata' => [
+                $this->submissionMetadataRow($inspectorSubmission, 'Inspector'),
+                $this->submissionMetadataRow($qaSubmission, 'QA Manager'),
+            ],
+            'comparisons' => $comparison,
+            'qa_submission_id' => $qaSubmission->id,
+            'inspector_submission_id' => $inspectorSubmission->id,
+        ]);
+    }
+
+    /**
+     * @return array{
+     *     inspection_date: string|null,
+     *     inspector_name: string,
+     *     inspection_type: string,
+     *     score: float|null,
+     *     shift: string
+     * }
+     */
+    private function submissionMetadataRow(FormSubmission $submission, string $typeLabel): array
+    {
+        $score = $submission->calculated_score ?? null;
+        if (is_numeric($score)) {
+            $score = round((float) $score, 1);
+        } else {
+            $score = null;
+        }
+
+        return [
+            'inspection_date' => optional($submission->created_at)?->toDateTimeString(),
+            'inspector_name' => $submission->user?->name ?? '—',
+            'inspection_type' => $typeLabel,
+            'score' => $score,
+            'shift' => $this->extractShift($submission) ?? '—',
+        ];
+    }
+
+    private function extractShift(FormSubmission $submission): ?string
+    {
+        $answer = $submission->answers
+            ->filter(function (FormSubmissionAnswer $answer) {
+                $label = mb_strtolower((string) ($answer->question?->label ?? ''));
+
+                return str_contains($label, 'ሺፍት')
+                    || str_contains($label, 'shift');
+            })
+            ->sortBy(function (FormSubmissionAnswer $answer) {
+                $sectionOrder = $answer->question?->section?->order_index ?? 9999;
+                $questionOrder = $answer->question?->order_index ?? 9999;
+
+                return sprintf('%05d-%05d-%08d', $sectionOrder, $questionOrder, $answer->id);
+            })
+            ->first();
+
+        if (! $answer) {
+            return null;
+        }
+
+        $text = trim((string) ($answer->value_text ?? ''));
+
+        return $text !== '' ? $text : null;
+    }
+
+    /**
+     * @return list<array{question: string, inspector_response: string, qa_response: string, is_match: bool}>
+     */
+    private function detailedComparison(FormSubmission $qa, FormSubmission $inspector): array
+    {
+        $qaMap = $this->answeredDetailsMap($qa);
+        $inspectorMap = $this->answeredDetailsMap($inspector);
+        $sharedKeys = array_values(array_intersect(array_keys($qaMap), array_keys($inspectorMap)));
+
+        usort($sharedKeys, function (string $a, string $b) use ($qaMap) {
+            return ($qaMap[$a]['sort'] ?? '') <=> ($qaMap[$b]['sort'] ?? '');
+        });
+
+        $rows = [];
+        foreach ($sharedKeys as $key) {
+            $qaRow = $qaMap[$key];
+            $inspectorRow = $inspectorMap[$key];
+            $rows[] = [
+                'question' => $qaRow['label'] !== '' ? $qaRow['label'] : ($inspectorRow['label'] ?: 'Untitled question'),
+                'inspector_response' => $inspectorRow['display'],
+                'qa_response' => $qaRow['display'],
+                'is_match' => $qaRow['normalized'] === $inspectorRow['normalized'],
+            ];
+        }
+
+        return $rows;
+    }
+
+    /**
+     * @return array<string, array{normalized: string, display: string, label: string, sort: string}>
+     */
+    private function answeredDetailsMap(FormSubmission $submission): array
+    {
+        $map = [];
+
+        foreach ($submission->answers as $answer) {
+            $type = $answer->question?->inputType?->type_identifier ?? '';
+            if ($type !== 'select_one' || $answer->value_boolean === null) {
+                continue;
+            }
+
+            $normalized = $this->normalizeAnswer($answer);
+            if ($normalized === null) {
+                continue;
+            }
+
+            $localId = trim((string) ($answer->question?->local_id ?? ''));
+            $questionKey = $localId !== ''
+                ? 'local:' . $localId
+                : 'qid:' . $answer->form_question_id;
+            $subKey = $answer->sub_question_identifier ?? '';
+            $key = $questionKey . '|' . $subKey;
+
+            $sectionOrder = $answer->question?->section?->order_index ?? 9999;
+            $questionOrder = $answer->question?->order_index ?? 9999;
+
+            $map[$key] = [
+                'normalized' => $normalized,
+                'display' => $this->displayAnswer($answer, $normalized),
+                'label' => trim((string) ($answer->question?->label ?? '')),
+                'sort' => sprintf('%05d-%05d-%08d', $sectionOrder, $questionOrder, $answer->id),
+            ];
+        }
+
+        return $map;
+    }
+
+    private function displayAnswer(FormSubmissionAnswer $answer, string $normalized): string
+    {
+        $text = trim((string) ($answer->value_text ?? ''));
+        if ($text !== '') {
+            return $text;
+        }
+
+        return $normalized === '1' ? 'አዎ' : ($normalized === '0' ? 'አይ' : $normalized);
     }
 
     private function pairKey(FormSubmission $submission): ?string

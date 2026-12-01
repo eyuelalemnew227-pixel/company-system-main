@@ -190,6 +190,9 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::middleware(['auth', 'permission:submit form as qa manager'])->group(function () {
         Route::get('forms/qa-similarity', [\App\Http\Controllers\QaSubmissionSimilarityController::class, 'index'])
             ->name('forms.qa-similarity');
+        Route::get('forms/qa-similarity/{qaSubmission}/{inspectorSubmission}', [\App\Http\Controllers\QaSubmissionSimilarityController::class, 'show'])
+            ->whereNumber(['qaSubmission', 'inspectorSubmission'])
+            ->name('forms.qa-similarity.show');
     });
 
     // Forms Builder - Management (Controller-level ACL handled)

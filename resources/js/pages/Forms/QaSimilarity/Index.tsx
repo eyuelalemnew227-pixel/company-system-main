@@ -22,6 +22,7 @@ type SimilarityRow = {
 	form_type: string;
 	form_type_label: string;
 	similar_questions: number;
+	match_count: number;
 	similarity_percent: number;
 	qa_submitted_at: string | null;
 	inspector_submitted_at: string | null;
@@ -182,8 +183,8 @@ export default function QaSimilarityIndex({
 														<div className="text-xs text-muted-foreground">{row.form_title}</div>
 													</TableCell>
 													<TableCell>{row.form_type_label}</TableCell>
-													<TableCell className="text-right font-mono font-semibold">
-														{row.similar_questions}
+													<TableCell className="text-right font-mono font-semibold tabular-nums">
+														{row.similarity_percent}%({row.match_count}/{row.similar_questions})
 													</TableCell>
 													<TableCell className="text-right">
 														<span
@@ -193,20 +194,14 @@ export default function QaSimilarityIndex({
 														</span>
 													</TableCell>
 													<TableCell className="text-right whitespace-nowrap">
-														<div className="flex items-center justify-end gap-1">
-															<Link href={`/submissions/${row.inspector_submission_id}`}>
-																<Button variant="outline" size="sm">
-																	<Eye className="w-3.5 h-3.5 sm:mr-1" />
-																	<span className="hidden sm:inline">View Inspector</span>
-																</Button>
-															</Link>
-															<Link href={`/submissions/${row.qa_submission_id}`}>
-																<Button variant="outline" size="sm">
-																	<Eye className="w-3.5 h-3.5 sm:mr-1" />
-																	<span className="hidden sm:inline">View QA</span>
-																</Button>
-															</Link>
-														</div>
+														<Link
+															href={`/forms/qa-similarity/${row.qa_submission_id}/${row.inspector_submission_id}`}
+														>
+															<Button variant="outline" size="sm">
+																<Eye className="w-3.5 h-3.5 sm:mr-1" />
+																<span className="hidden sm:inline">View Details</span>
+															</Button>
+														</Link>
 													</TableCell>
 												</TableRow>
 											))
