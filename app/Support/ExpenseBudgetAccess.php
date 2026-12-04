@@ -34,6 +34,22 @@ class ExpenseBudgetAccess
         return (string) config('expense_budget.permissions.view_all_except_ho', 'view all branches except HO expense budgets');
     }
 
+    public static function syncJournalizedPermission(): string
+    {
+        return (string) config('expense_budget.permissions.sync_journalized', 'sync journalized expense data');
+    }
+
+    public static function canSyncJournalized(?User $user = null): bool
+    {
+        $user ??= auth()->user();
+
+        if (! $user) {
+            return false;
+        }
+
+        return $user->can(self::syncJournalizedPermission());
+    }
+
     public static function canView(?User $user = null): bool
     {
         $user ??= auth()->user();

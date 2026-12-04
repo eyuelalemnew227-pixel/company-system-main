@@ -22,7 +22,7 @@ import { cn } from '@/lib/utils';
 import { type BreadcrumbItem } from '@/types';
 import type { Pagination } from '@/types/pagination';
 import { Head, router, usePage } from '@inertiajs/react';
-import { Check, ChevronsUpDown, Filter, History, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { Check, ChevronsUpDown, Filter, History, Pencil, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import { debounce } from 'lodash';
 import { useState, useMemo, useEffect, useCallback } from 'react';
 import { usePopup } from '@/hooks/use-popup';
@@ -147,6 +147,14 @@ type IndexProps = {
     totalPlannedBudget?: string | number | null;
     totalUsage?: UsageSummary | null;
     usageNearFromPercent?: number;
+    canSyncJournalizedExpenses?: boolean;
+    journalizedSync?: {
+        status: 'running' | 'succeeded' | 'failed';
+        started_at: string | null;
+        finished_at: string | null;
+        triggered_by: string | null;
+        output_excerpt: string | null;
+    } | null;
 };
 
 function usageToneClass(tone: UsageTone): string {
@@ -282,8 +290,10 @@ export default function ExpenseBudgetIndex({
     totalPlannedBudget,
     totalUsage,
     usageNearFromPercent = 80,
+    canSyncJournalizedExpenses = false,
+    journalizedSync = null,
 }: IndexProps) {
-    const { flash } = usePage<{ flash: { message?: string } }>().props;
+    const { flash } = usePage<{ flash: { message?: string; success?: string; error?: string } }>().props;
     const { canManageExpenseBudget } = usePermission();
     const { triggerPopup, PopupComponent } = usePopup();
 
@@ -306,6 +316,7 @@ export default function ExpenseBudgetIndex({
     const [openBranchFilter, setOpenBranchFilter] = useState(false);
     const [openDepartmentFilter, setOpenDepartmentFilter] = useState(false);
     const [openSubmitterFilter, setOpenSubmitterFilter] = useState(false);
+    const [syncing, setSyncing] = useState(false);
 
     const selectedBranchOption = useMemo(
         () => (selectedBranch === 'all' ? null : branches.find((branch) => branch.id.toString() === selectedBranch) ?? null),
@@ -356,10 +367,16 @@ export default function ExpenseBudgetIndex({
     );
 
     useEffect(() => {
-        if (flash.message) {
+        if (flash.success) {
+            triggerPopup('Success', flash.success, 'success');
+        } else if (flash.message) {
             triggerPopup('Success', flash.message, 'success');
         }
-    }, [flash.message, triggerPopup]);
+
+        if (flash.error) {
+            triggerPopup('Error', flash.error, 'error');
+        }
+    }, [flash.error, flash.message, flash.success, triggerPopup]);
 
     const debouncedSearch = useMemo(
         () =>
@@ -478,6 +495,18 @@ export default function ExpenseBudgetIndex({
         );
         const queryString = new URLSearchParams(params as any).toString();
         window.location.href = `/budget/expense-budget/export?${queryString}`;
+    }
+
+    function startJournalizedSync() {
+        setSyncing(true);
+        router.post(
+            '/budget/expense-budget/sync-journalized-expense',
+            {},
+            {
+                preserveScroll: true,
+                onFinish: () => setSyncing(false),
+            },
+        );
     }
 
     function confirmDeleteItem() {
@@ -630,10 +659,43 @@ export default function ExpenseBudgetIndex({
                                 <Filter className="size-4 text-muted-foreground" />
                                 Filters
                             </CardTitle>
-                            <Button onClick={exportCsv} className="bg-green-600 text-white hover:bg-green-700">
-                                📥 Export CSV
-                            </Button>
+                            <div className="flex flex-wrap items-center justify-end gap-2">
+                                {canSyncJournalizedExpenses && (
+                                    <Button
+                                        type="button"
+                                        disabled={syncing || journalizedSync?.status === 'running'}
+                                        onClick={startJournalizedSync}
+                                        className="bg-sky-700 text-white shadow-sm hover:bg-sky-800 disabled:opacity-60"
+                                    >
+                                        <RefreshCw className={cn('mr-1.5 size-4', (syncing || journalizedSync?.status === 'running') && 'animate-spin')} />
+                                        {syncing || journalizedSync?.status === 'running' ? 'Syncing…' : 'Sync journalized expenses'}
+                                    </Button>
+                                )}
+                                <Button onClick={exportCsv} className="bg-green-600 text-white hover:bg-green-700">
+                                    📥 Export CSV
+                                </Button>
+                            </div>
                         </div>
+                        {canSyncJournalizedExpenses && journalizedSync && (
+                            <p className="pt-2 text-sm text-slate-500 dark:text-slate-400">
+                                {journalizedSync.status === 'running' && (
+                                    <>
+                                        Sync in progress
+                                        {journalizedSync.triggered_by ? `, started by ${journalizedSync.triggered_by}` : ''}
+                                        {journalizedSync.started_at ? ` at ${journalizedSync.started_at}` : ''}.
+                                    </>
+                                )}
+                                {journalizedSync.status === 'succeeded' && (
+                                    <>Last sync succeeded{journalizedSync.finished_at ? ` at ${journalizedSync.finished_at}` : ''}.</>
+                                )}
+                                {journalizedSync.status === 'failed' && (
+                                    <>
+                                        Last sync failed{journalizedSync.finished_at ? ` at ${journalizedSync.finished_at}` : ''}.
+                                        {journalizedSync.output_excerpt ? ` ${journalizedSync.output_excerpt}` : ''}
+                                    </>
+                                )}
+                            </p>
+                        )}
                         <div className="flex flex-wrap items-end gap-3 pt-2">
                             <Input
                                 value={search}

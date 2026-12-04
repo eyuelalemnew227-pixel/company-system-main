@@ -24,6 +24,10 @@ Route::middleware(['auth', 'verified'])->group(function () {
         Route::get('budget/expense-budget/budgeted-items', [ExpenseBudgetController::class, 'getBudgetedExpenseItems'])->name('expense-budget.budgeted-items');
     });
 
+    Route::post('budget/expense-budget/sync-journalized-expense', [ExpenseBudgetController::class, 'syncJournalizedExpenses'])
+        ->middleware('permission:'.config('expense_budget.permissions.sync_journalized', 'sync journalized expense data'))
+        ->name('expense-budget.sync-journalized');
+
     Route::middleware('expense_budget.manage_window')->group(function () {
         Route::patch('budget/expense-budget/items/{expenseBudget}', [ExpenseBudgetController::class, 'updateItem'])->name('expense-budget.items.update');
         Route::delete('budget/expense-budget/items/{expenseBudget}', [ExpenseBudgetController::class, 'destroyItem'])->name('expense-budget.items.destroy');

@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Exceptions\JournalizedExpenseSyncInProgressException;
 use App\Support\ExpenseBudgetAccess;
 use App\Models\Branch;
 use App\Models\Department;
@@ -11,12 +12,17 @@ use App\Models\ExpenseBudgetItem;
 use App\Models\ExpenseItem;
 use App\Models\FiscalMonth;
 use App\Models\FiscalYear;
+use App\Models\JournalizedExpenseSyncRun;
+use App\Models\User;
 use App\Services\ExpenseBudgetActivityLogger;
 use App\Services\ExpenseBudgetUsage;
+use App\Services\ExpenseJournalSync;
 use Illuminate\Http\JsonResponse;
+use RuntimeException;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
@@ -210,7 +216,33 @@ class ExpenseBudgetController extends Controller
             'totalPlannedBudget' => $totalPlannedBudget,
             'totalUsage' => $totalUsage,
             'usageNearFromPercent' => (int) config('expense_budget.usage.near_from_percent', 80),
+            'canSyncJournalizedExpenses' => ExpenseBudgetAccess::canSyncJournalized(),
+            'journalizedSync' => $this->journalizedSyncPayload(),
         ]);
+    }
+
+    public function syncJournalizedExpenses(ExpenseJournalSync $sync): RedirectResponse
+    {
+        abort_unless(ExpenseBudgetAccess::canSyncJournalized(), 403);
+
+        $user = auth()->user();
+        abort_unless($user instanceof User, 403);
+
+        try {
+            $sync->start($user);
+        } catch (JournalizedExpenseSyncInProgressException $exception) {
+            return back()->with('error', $exception->getMessage());
+        } catch (RuntimeException $exception) {
+            report($exception);
+
+            return back()->with('error', $exception->getMessage());
+        } catch (\Throwable $exception) {
+            report($exception);
+
+            return back()->with('error', 'Could not start the journalized expense pipeline.');
+        }
+
+        return back()->with('success', 'Journalized expense sync started. Usage updates after the pipeline finishes.');
     }
 
     public function export(CsvExportService $csvExportService)
@@ -1078,5 +1110,32 @@ class ExpenseBudgetController extends Controller
         }
 
         return str_contains($branch->name, 'Head Office');
+    }
+
+    /**
+     * @return array{status: string, started_at: string|null, finished_at: string|null, triggered_by: string|null, output_excerpt: string|null}|null
+     */
+    private function journalizedSyncPayload(): ?array
+    {
+        if (! Schema::hasTable('journalized_expense_sync_runs')) {
+            return null;
+        }
+
+        $run = JournalizedExpenseSyncRun::query()->with('user:id,name')->latest('id')->first();
+        if (! $run) {
+            return null;
+        }
+
+        $excerpt = $run->status === JournalizedExpenseSyncRun::STATUS_FAILED
+            ? $run->output_excerpt
+            : null;
+
+        return [
+            'status' => $run->status,
+            'started_at' => $run->started_at?->timezone(config('app.timezone'))->format('M j, Y g:i A'),
+            'finished_at' => $run->finished_at?->timezone(config('app.timezone'))->format('M j, Y g:i A'),
+            'triggered_by' => $run->user?->name,
+            'output_excerpt' => $excerpt ? mb_substr($excerpt, -500) : null,
+        ];
     }
 }
