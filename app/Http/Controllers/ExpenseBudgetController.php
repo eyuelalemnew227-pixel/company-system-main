@@ -36,9 +36,13 @@ class ExpenseBudgetController extends Controller
         private readonly ExpenseBudgetUsage $expenseBudgetUsage,
     ) {}
 
-    public function index(): Response
+    public function index(): Response|RedirectResponse
     {
         abort_unless(ExpenseBudgetAccess::canView(), 403);
+
+        if ($redirect = $this->redirectToCurrentFiscalPeriod()) {
+            return $redirect;
+        }
 
         $query = ExpenseBudget::query()
             ->with([
@@ -65,12 +69,12 @@ class ExpenseBudgetController extends Controller
             $query->where('expense_budgets.department_id', $departmentId);
         }
 
-        if ($fiscalMonthId = request('fiscal_month_id')) {
-            $query->where('expense_budgets.fiscal_month_id', $fiscalMonthId);
+        if ($this->isSpecificFilter(request('fiscal_month_id'))) {
+            $query->where('expense_budgets.fiscal_month_id', request('fiscal_month_id'));
         }
 
-        if ($fiscalYearId = request('fiscal_year_id')) {
-            $query->where('expense_budgets.fiscal_year_id', $fiscalYearId);
+        if ($this->isSpecificFilter(request('fiscal_year_id'))) {
+            $query->where('expense_budgets.fiscal_year_id', request('fiscal_year_id'));
         }
 
         if ($submittedBy = request('submitted_by')) {
@@ -216,6 +220,8 @@ class ExpenseBudgetController extends Controller
             'totalPlannedBudget' => $totalPlannedBudget,
             'totalUsage' => $totalUsage,
             'usageNearFromPercent' => (int) config('expense_budget.usage.near_from_percent', 80),
+            'currentFiscalYearId' => ($currentFiscalPeriod = $this->currentFiscalPeriod())[0]?->id,
+            'currentFiscalMonthId' => $currentFiscalPeriod[1]?->id,
             'canSyncJournalizedExpenses' => ExpenseBudgetAccess::canSyncJournalized(),
             'journalizedSync' => $this->journalizedSyncPayload(),
         ]);
@@ -249,6 +255,14 @@ class ExpenseBudgetController extends Controller
     {
         abort_unless(ExpenseBudgetAccess::canView(), 403);
 
+        if (! request()->exists('fiscal_year_id') && ! request()->exists('fiscal_month_id')) {
+            [$year, $month] = $this->currentFiscalPeriod();
+            request()->merge([
+                'fiscal_year_id' => $year?->id,
+                'fiscal_month_id' => $month?->id,
+            ]);
+        }
+
         $query = ExpenseBudget::query()
             ->with([
                 'branch',
@@ -274,12 +288,12 @@ class ExpenseBudgetController extends Controller
             $query->where('expense_budgets.department_id', $departmentId);
         }
 
-        if ($fiscalMonthId = request('fiscal_month_id')) {
-            $query->where('expense_budgets.fiscal_month_id', $fiscalMonthId);
+        if ($this->isSpecificFilter(request('fiscal_month_id'))) {
+            $query->where('expense_budgets.fiscal_month_id', request('fiscal_month_id'));
         }
 
-        if ($fiscalYearId = request('fiscal_year_id')) {
-            $query->where('expense_budgets.fiscal_year_id', $fiscalYearId);
+        if ($this->isSpecificFilter(request('fiscal_year_id'))) {
+            $query->where('expense_budgets.fiscal_year_id', request('fiscal_year_id'));
         }
 
         if ($submittedBy = request('submitted_by')) {
@@ -1101,6 +1115,50 @@ class ExpenseBudgetController extends Controller
                 'fiscal_year_id' => $month->fiscal_year_id,
             ])
             ->values();
+    }
+
+    private function redirectToCurrentFiscalPeriod(): ?RedirectResponse
+    {
+        if (request()->exists('fiscal_year_id') || request()->exists('fiscal_month_id')) {
+            return null;
+        }
+
+        [$year, $month] = $this->currentFiscalPeriod();
+        if (! $year && ! $month) {
+            return null;
+        }
+
+        return redirect()->route('expense-budget.index', array_filter([
+            'fiscal_year_id' => $year?->id,
+            'fiscal_month_id' => $month?->id,
+        ]));
+    }
+
+    /**
+     * @return array{0: ?FiscalYear, 1: ?FiscalMonth}
+     */
+    private function currentFiscalPeriod(): array
+    {
+        $today = now()->toDateString();
+        $year = FiscalYear::query()
+            ->whereDate('gregorian_start_date', '<=', $today)
+            ->whereDate('gregorian_end_date', '>=', $today)
+            ->first();
+
+        $month = $year
+            ? FiscalMonth::query()
+                ->where('fiscal_year_id', $year->id)
+                ->whereDate('gregorian_start_date', '<=', $today)
+                ->whereDate('gregorian_end_date', '>=', $today)
+                ->first()
+            : null;
+
+        return [$year, $month];
+    }
+
+    private function isSpecificFilter(mixed $value): bool
+    {
+        return $value !== null && $value !== '' && $value !== 'all';
     }
 
     private function isHeadOfficeBranch(Branch $branch): bool

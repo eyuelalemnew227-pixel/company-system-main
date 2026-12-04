@@ -147,6 +147,8 @@ type IndexProps = {
     totalPlannedBudget?: string | number | null;
     totalUsage?: UsageSummary | null;
     usageNearFromPercent?: number;
+    currentFiscalYearId?: number | null;
+    currentFiscalMonthId?: number | null;
     canSyncJournalizedExpenses?: boolean;
     journalizedSync?: {
         status: 'running' | 'succeeded' | 'failed';
@@ -253,12 +255,8 @@ function buildFilterParams(
     if (selectedDepartment !== 'all') {
         params.department_id = selectedDepartment;
     }
-    if (selectedFiscalMonth !== 'all') {
-        params.fiscal_month_id = selectedFiscalMonth;
-    }
-    if (selectedFiscalYear !== 'all') {
-        params.fiscal_year_id = selectedFiscalYear;
-    }
+    params.fiscal_month_id = selectedFiscalMonth;
+    params.fiscal_year_id = selectedFiscalYear;
     if (selectedSubmitter !== 'all') {
         params.submitted_by = selectedSubmitter;
     }
@@ -290,6 +288,8 @@ export default function ExpenseBudgetIndex({
     totalPlannedBudget,
     totalUsage,
     usageNearFromPercent = 80,
+    currentFiscalYearId = null,
+    currentFiscalMonthId = null,
     canSyncJournalizedExpenses = false,
     journalizedSync = null,
 }: IndexProps) {
@@ -471,13 +471,22 @@ export default function ExpenseBudgetIndex({
 
     function clearFilters() {
         debouncedSearch.cancel();
+        const fiscalYear = currentFiscalYearId ? String(currentFiscalYearId) : 'all';
+        const fiscalMonth = currentFiscalMonthId ? String(currentFiscalMonthId) : 'all';
         setSearch('');
         setSelectedBranch('all');
         setSelectedDepartment('all');
-        setSelectedFiscalMonth('all');
-        setSelectedFiscalYear('all');
+        setSelectedFiscalMonth(fiscalMonth);
+        setSelectedFiscalYear(fiscalYear);
         setSelectedSubmitter('all');
-        router.get('/budget/expense-budget', {}, { preserveState: true, replace: true });
+        router.get(
+            '/budget/expense-budget',
+            {
+                fiscal_year_id: fiscalYear,
+                fiscal_month_id: fiscalMonth,
+            },
+            { preserveState: true, replace: true },
+        );
     }
 
     function exportCsv() {
@@ -639,12 +648,14 @@ export default function ExpenseBudgetIndex({
         );
     }
 
+    const defaultFiscalYear = currentFiscalYearId ? String(currentFiscalYearId) : 'all';
+    const defaultFiscalMonth = currentFiscalMonthId ? String(currentFiscalMonthId) : 'all';
     const hasActiveFilters =
         search !== '' ||
         selectedBranch !== 'all' ||
         selectedDepartment !== 'all' ||
-        selectedFiscalMonth !== 'all' ||
-        selectedFiscalYear !== 'all' ||
+        selectedFiscalMonth !== defaultFiscalMonth ||
+        selectedFiscalYear !== defaultFiscalYear ||
         selectedSubmitter !== 'all';
 
     return (
