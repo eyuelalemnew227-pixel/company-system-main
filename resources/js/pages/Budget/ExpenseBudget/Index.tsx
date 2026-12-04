@@ -651,15 +651,35 @@ export default function ExpenseBudgetIndex({
         <AppLayout breadcrumbs={breadcrumbs}>
             <Head title="View Expense Budget" />
 
-            <div className="flex h-full flex-1 flex-col gap-4 overflow-x-auto rounded-xl p-4">
-                <Card>
-                    <CardHeader>
-                        <div className="flex items-center justify-between">
+            <div className="flex h-full flex-1 flex-col overflow-x-auto px-4 pb-4">
+                <Card className="gap-0 py-4">
+                    <CardHeader className="gap-3 pb-3">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
                             <CardTitle className="flex items-center gap-2">
                                 <Filter className="size-4 text-muted-foreground" />
                                 Filters
                             </CardTitle>
-                            <div className="flex flex-wrap items-center justify-end gap-2">
+                            <div className="flex flex-wrap items-center justify-end gap-3">
+                                {canSyncJournalizedExpenses && journalizedSync && (
+                                    <p className="max-w-md text-right text-sm text-slate-500 dark:text-slate-400">
+                                        {journalizedSync.status === 'running' && (
+                                            <>
+                                                Sync in progress
+                                                {journalizedSync.triggered_by ? `, started by ${journalizedSync.triggered_by}` : ''}
+                                                {journalizedSync.started_at ? ` at ${journalizedSync.started_at}` : ''}.
+                                            </>
+                                        )}
+                                        {journalizedSync.status === 'succeeded' && (
+                                            <>Last sync succeeded{journalizedSync.finished_at ? ` at ${journalizedSync.finished_at}` : ''}.</>
+                                        )}
+                                        {journalizedSync.status === 'failed' && (
+                                            <>
+                                                Last sync failed{journalizedSync.finished_at ? ` at ${journalizedSync.finished_at}` : ''}.
+                                                {journalizedSync.output_excerpt ? ` ${journalizedSync.output_excerpt}` : ''}
+                                            </>
+                                        )}
+                                    </p>
+                                )}
                                 {canSyncJournalizedExpenses && (
                                     <Button
                                         type="button"
@@ -676,27 +696,7 @@ export default function ExpenseBudgetIndex({
                                 </Button>
                             </div>
                         </div>
-                        {canSyncJournalizedExpenses && journalizedSync && (
-                            <p className="pt-2 text-sm text-slate-500 dark:text-slate-400">
-                                {journalizedSync.status === 'running' && (
-                                    <>
-                                        Sync in progress
-                                        {journalizedSync.triggered_by ? `, started by ${journalizedSync.triggered_by}` : ''}
-                                        {journalizedSync.started_at ? ` at ${journalizedSync.started_at}` : ''}.
-                                    </>
-                                )}
-                                {journalizedSync.status === 'succeeded' && (
-                                    <>Last sync succeeded{journalizedSync.finished_at ? ` at ${journalizedSync.finished_at}` : ''}.</>
-                                )}
-                                {journalizedSync.status === 'failed' && (
-                                    <>
-                                        Last sync failed{journalizedSync.finished_at ? ` at ${journalizedSync.finished_at}` : ''}.
-                                        {journalizedSync.output_excerpt ? ` ${journalizedSync.output_excerpt}` : ''}
-                                    </>
-                                )}
-                            </p>
-                        )}
-                        <div className="flex flex-wrap items-end gap-3 pt-2">
+                        <div className="flex flex-wrap items-end gap-3">
                             <Input
                                 value={search}
                                 onChange={handleSearchChange}
@@ -898,8 +898,7 @@ export default function ExpenseBudgetIndex({
                             </div>
                         </div>
                     </CardHeader>
-                    <hr />
-                    <CardContent>
+                    <CardContent className="pt-3">
                         {totalPlannedBudget !== undefined && totalPlannedBudget !== null && (
                             <div className="mb-4 flex flex-col items-end gap-1 font-semibold text-lg text-slate-700 dark:text-slate-300">
                                 <div>Total Planned Budget: {formatCurrency(totalPlannedBudget)}</div>
@@ -959,10 +958,11 @@ export default function ExpenseBudgetIndex({
                                                     <Button
                                                         variant="outline"
                                                         size="sm"
+                                                        title="History"
+                                                        aria-label="History"
                                                         onClick={() => openHistoryDialog(item)}
                                                     >
-                                                        <History className="mr-1 size-4" />
-                                                        History
+                                                        <History className="size-4" />
                                                     </Button>
                                                 )}
                                                 {canManageExpenseBudget && (
