@@ -6,6 +6,10 @@ return [
         'end_day' => 2,
     ],
 
+    'usage' => [
+        'near_from_percent' => 80,
+    ],
+
     'permissions' => [
         'manage_anytime' => 'manage expense budget anytime',
         'manage_windowed' => 'manage expense budget within time window',

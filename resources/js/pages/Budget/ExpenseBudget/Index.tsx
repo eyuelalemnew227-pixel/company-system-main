@@ -63,6 +63,14 @@ type SubmitterOption = {
     name: string;
 };
 
+type UsageTone = 'within' | 'near' | 'over';
+
+type UsageSummary = {
+    amount: string | number;
+    percent: number | null;
+    tone: UsageTone;
+};
+
 type ExpenseBudgetRow = {
     id: number;
     fiscal_year_id: number;
@@ -76,6 +84,9 @@ type ExpenseBudgetRow = {
     expense_item_id: number;
     expense_item: string | null;
     planned_budget: string | number;
+    usage_amount: string | number;
+    usage_percent: number | null;
+    usage_tone: UsageTone;
     submitted_by: string | null;
     can_view_history: boolean;
 };
@@ -134,7 +145,32 @@ type IndexProps = {
         submitted_by?: string;
     };
     totalPlannedBudget?: string | number | null;
+    totalUsage?: UsageSummary | null;
+    usageNearFromPercent?: number;
 };
+
+function usageToneClass(tone: UsageTone): string {
+    if (tone === 'over') {
+        return 'bg-red-100 text-red-800 dark:bg-red-950/70 dark:text-red-200';
+    }
+
+    if (tone === 'near') {
+        return 'bg-amber-100 text-amber-900 dark:bg-amber-950/70 dark:text-amber-200';
+    }
+
+    return 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-200';
+}
+
+function formatUsagePercent(percent: number | null): string {
+    if (percent === null) {
+        return 'Over budget';
+    }
+
+    return `${new Intl.NumberFormat('en-US', {
+        minimumFractionDigits: 1,
+        maximumFractionDigits: 1,
+    }).format(percent)}%`;
+}
 
 function formatCurrency(value: string | number | null | undefined): string {
     const amount = Number(value ?? 0);
@@ -244,6 +280,8 @@ export default function ExpenseBudgetIndex({
     fiscalMonths,
     request,
     totalPlannedBudget,
+    totalUsage,
+    usageNearFromPercent = 80,
 }: IndexProps) {
     const { flash } = usePage<{ flash: { message?: string } }>().props;
     const { canManageExpenseBudget } = usePermission();
@@ -801,10 +839,19 @@ export default function ExpenseBudgetIndex({
                     <hr />
                     <CardContent>
                         {totalPlannedBudget !== undefined && totalPlannedBudget !== null && (
-                            <div className="mb-4 flex justify-end font-semibold text-lg text-slate-700 dark:text-slate-300">
-                                Total Planned Budget: {formatCurrency(totalPlannedBudget)}
+                            <div className="mb-4 flex flex-col items-end gap-1 font-semibold text-lg text-slate-700 dark:text-slate-300">
+                                <div>Total Planned Budget: {formatCurrency(totalPlannedBudget)}</div>
+                                {totalUsage && (
+                                    <div className={cn('rounded px-2 py-0.5 text-base', usageToneClass(totalUsage.tone))}>
+                                        Total Usage: {formatCurrency(totalUsage.amount)} ({formatUsagePercent(totalUsage.percent)})
+                                    </div>
+                                )}
                             </div>
                         )}
+                        <p className="mb-3 text-sm text-slate-500 dark:text-slate-400">
+                            Usage is the journalized expense for that branch, account, and fiscal month. Green is under{' '}
+                            {usageNearFromPercent}% of the planned budget, amber is {usageNearFromPercent}% to 100%, and red is over the planned budget.
+                        </p>
                         <Table>
                             <TableHeader className="bg-slate-500 dark:bg-slate-700">
                                 <TableRow>
@@ -814,6 +861,12 @@ export default function ExpenseBudgetIndex({
                                     <TableHead className="font-bold text-white">Department</TableHead>
                                     <TableHead className="font-bold text-white">Expense Item</TableHead>
                                     <TableHead className="font-bold text-white">Planned Budget</TableHead>
+                                    <TableHead
+                                        className="font-bold text-white"
+                                        title={`Journalized expense for this branch, account, and month. Green is under ${usageNearFromPercent}% of planned budget, amber is ${usageNearFromPercent}% to 100%, red is over budget.`}
+                                    >
+                                        Usage(% of budget)
+                                    </TableHead>
                                     <TableHead className="font-bold text-white">Submitted By</TableHead>
                                     <TableHead className="font-bold text-white">Actions</TableHead>
                                 </TableRow>
@@ -827,6 +880,16 @@ export default function ExpenseBudgetIndex({
                                         <TableCell>{item.department ?? '-'}</TableCell>
                                         <TableCell>{item.expense_item ?? 'N/A'}</TableCell>
                                         <TableCell>{formatCurrency(item.planned_budget)}</TableCell>
+                                        <TableCell>
+                                            <span
+                                                className={cn(
+                                                    'inline-flex rounded px-2 py-0.5 font-medium tabular-nums',
+                                                    usageToneClass(item.usage_tone),
+                                                )}
+                                            >
+                                                {formatCurrency(item.usage_amount)} ({formatUsagePercent(item.usage_percent)})
+                                            </span>
+                                        </TableCell>
                                         <TableCell>{item.submitted_by ?? 'N/A'}</TableCell>
                                         <TableCell>
                                             <div className="flex flex-wrap gap-2">

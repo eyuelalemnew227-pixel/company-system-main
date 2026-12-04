@@ -12,6 +12,7 @@ use App\Models\ExpenseItem;
 use App\Models\FiscalMonth;
 use App\Models\FiscalYear;
 use App\Services\ExpenseBudgetActivityLogger;
+use App\Services\ExpenseBudgetUsage;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -26,6 +27,7 @@ class ExpenseBudgetController extends Controller
 {
     public function __construct(
         private readonly ExpenseBudgetActivityLogger $activityLogger,
+        private readonly ExpenseBudgetUsage $expenseBudgetUsage,
     ) {}
 
     public function index(): Response
@@ -138,8 +140,14 @@ class ExpenseBudgetController extends Controller
             ->get(['id', 'name']);
 
         $totalPlannedBudget = null;
+        $totalUsage = null;
         if (request()->filled(['branch_id', 'fiscal_month_id', 'fiscal_year_id'])) {
             $totalPlannedBudget = (clone $query)->sum('expense_budgets.planned_budget');
+            $scopedIds = (clone $query)->setEagerLoads([])->pluck('expense_budgets.id');
+            $totalUsage = $this->expenseBudgetUsage->summarize(
+                (float) $totalPlannedBudget,
+                $this->expenseBudgetUsage->sumForBudgetIds($scopedIds),
+            );
         }
 
         $items = $query
@@ -150,8 +158,11 @@ class ExpenseBudgetController extends Controller
             ->orderByDesc('expense_budgets.created_at')
             ->select('expense_budgets.*')
             ->paginate(10)
-            ->withQueryString()
-            ->through(fn (ExpenseBudget $item) => [
+            ->withQueryString();
+
+        $usageById = $this->expenseBudgetUsage->forBudgets($items->getCollection());
+
+        $items->through(fn (ExpenseBudget $item) => [
                 'id' => $item->id,
                 'fiscal_year_id' => $item->fiscal_year_id,
                 'fiscal_month_id' => $item->fiscal_month_id,
@@ -164,6 +175,9 @@ class ExpenseBudgetController extends Controller
                 'expense_item_id' => $item->expense_item_id,
                 'expense_item' => $item->expenseItem?->expense_type,
                 'planned_budget' => $item->planned_budget,
+                'usage_amount' => $usageById[$item->id]['amount'] ?? '0.00',
+                'usage_percent' => $usageById[$item->id]['percent'] ?? 0,
+                'usage_tone' => $usageById[$item->id]['tone'] ?? 'within',
                 'submitted_by' => $item->creator?->name,
                 'can_view_history' => ExpenseBudgetAccess::canViewItemHistory(auth()->user(), $item),
             ]);
@@ -194,6 +208,8 @@ class ExpenseBudgetController extends Controller
             'fiscalMonths' => $this->fiscalMonthOptions(),
             'request' => request()->only(['search', 'branch_id', 'department_id', 'fiscal_month_id', 'fiscal_year_id', 'submitted_by']),
             'totalPlannedBudget' => $totalPlannedBudget,
+            'totalUsage' => $totalUsage,
+            'usageNearFromPercent' => (int) config('expense_budget.usage.near_from_percent', 80),
         ]);
     }
 
@@ -282,19 +298,27 @@ class ExpenseBudgetController extends Controller
             ->select('expense_budgets.*')
             ->get();
 
+        $usageById = $this->expenseBudgetUsage->forBudgets($items);
+
         return $csvExportService->export(
             'expense-budgets-' . date('Y-m-d'),
-            ['Fiscal Year', 'Fiscal Month', 'Branch', 'Department', 'Expense Item', 'Planned Budget', 'Submitted By'],
+            ['Fiscal Year', 'Fiscal Month', 'Branch', 'Department', 'Expense Item', 'Planned Budget', 'Usage', 'Usage %', 'Submitted By'],
             $items,
-            fn (ExpenseBudget $item) => [
-                $item->fiscalYear?->name ?? '',
-                $item->fiscalMonth?->name ?? '',
-                $item->branch?->name ?? '',
-                $item->department?->name ?? '',
-                $item->expenseItem?->expense_type ?? '',
-                $item->planned_budget,
-                $item->creator?->name ?? '',
-            ]
+            function (ExpenseBudget $item) use ($usageById) {
+                $usage = $usageById[$item->id] ?? ['amount' => '0.00', 'percent' => 0.0];
+
+                return [
+                    $item->fiscalYear?->name ?? '',
+                    $item->fiscalMonth?->name ?? '',
+                    $item->branch?->name ?? '',
+                    $item->department?->name ?? '',
+                    $item->expenseItem?->expense_type ?? '',
+                    $item->planned_budget,
+                    $usage['amount'],
+                    $usage['percent'] === null ? 'Over' : $usage['percent'],
+                    $item->creator?->name ?? '',
+                ];
+            }
         );
     }
 
