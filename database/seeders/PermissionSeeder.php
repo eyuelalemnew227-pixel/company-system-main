@@ -151,6 +151,9 @@ class PermissionSeeder extends Seeder
         // Inventory Count Summary
         Permission::firstOrCreate(['name' => 'view inventory count summary']);
 
+        // Shoppers Summary
+        Permission::firstOrCreate(['name' => 'view shoppers summary']);
+
         // Child Categories
         Permission::firstOrCreate(['name' => 'view child categories']);
         Permission::firstOrCreate(['name' => 'create child categories']);

@@ -49,6 +49,7 @@ import {
   Shield,
   ShieldCheck,
   ShoppingCart,
+  ShoppingBag,
   Sparkles,
   Target,
   Ticket,
@@ -73,6 +74,7 @@ import AppLogo from './app-logo';
 const iconMap = {
   LayoutDashboard,
   ShoppingCart,
+  ShoppingBag,
   BarChart3,
   Warehouse,
   TrendingUp,
@@ -123,6 +125,7 @@ const baseSections: NavSection[] = [
       { title: 'Employee Evaluations', href: '/reports/employee-evaluations', icon: BarChart3, permission: 'view evaluation summary|view branch manager evaluation summary|view champions evaluation summary|view regional production maintenance evaluation summary' },
       { title: 'Inventory Count Summary', href: '/reports/inventory-count-summary', icon: Warehouse, permission: 'view inventory count summary' },
       { title: 'Checklist Summary', href: '/reports/checklist-summary', icon: ClipboardCheck, permission: 'view dashboard|view form submissions|view inspector checklist submissions' },
+      { title: 'Shoppers Summary', href: '/reports/shoppers-summary', icon: ShoppingBag, permission: 'view shoppers summary' },
     ],
   },
   {

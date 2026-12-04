@@ -169,6 +169,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
         Route::get('fill-forms/{form}', [\App\Http\Controllers\FillFormController::class, 'show'])->name('forms.fill');
         Route::post('fill-forms/{form}', [\App\Http\Controllers\FillFormController::class, 'store'])->name('forms.fill.store');
         Route::get('submissions/{submission}', [\App\Http\Controllers\FormSubmissionAdminController::class, 'show'])->name('forms.submissions.show');
+        Route::get('forms/submissions/{submission}', [\App\Http\Controllers\FormSubmissionAdminController::class, 'show']);
     });
 
     // Forms Builder - My Submissions (Dedicated permission: view my form submissions)
@@ -485,6 +486,13 @@ Route::middleware(['auth', 'verified'])->group(function () {
     // Checklist Summary report
     Route::get('reports/checklist-summary', [\App\Http\Controllers\ChecklistSummaryReportController::class, 'index'])->name('reports.checklist-summary');
     Route::get('reports/checklist-summary/export', [\App\Http\Controllers\ChecklistSummaryReportController::class, 'export'])->name('reports.checklist-summary.export');
+
+    // Shoppers Summary report (permission-gated)
+    Route::middleware('permission:view shoppers summary')->group(function () {
+        Route::get('reports/shoppers-summary', [\App\Http\Controllers\ShoppersSummaryReportController::class, 'index'])->name('reports.shoppers-summary');
+        Route::get('reports/shoppers-summary/export', [\App\Http\Controllers\ShoppersSummaryReportController::class, 'export'])->name('reports.shoppers-summary.export');
+        Route::get('reports/shoppers-summary/export-branches', [\App\Http\Controllers\ShoppersSummaryReportController::class, 'exportBranches'])->name('reports.shoppers-summary.export-branches');
+    });
 
     // Pre-Orders
     Route::middleware('permission:view pre-orders')->group(function () {
