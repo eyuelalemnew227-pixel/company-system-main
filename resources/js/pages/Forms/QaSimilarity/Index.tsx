@@ -6,7 +6,7 @@ import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import TablePagination from '@/components/table-pagination';
-import { Eye, FilterX } from 'lucide-react';
+import { Download, Eye, FilterX } from 'lucide-react';
 import { useMemo } from 'react';
 
 type FiscalOption = { id: number; name: string; fiscal_year_id?: number };
@@ -83,6 +83,15 @@ export default function QaSimilarityIndex({
 		});
 	}
 
+	function exportCsv() {
+		const params = new URLSearchParams({
+			fiscal_year_id: filters.fiscal_year_id,
+			fiscal_month_id: filters.fiscal_month_id,
+			export: 'csv',
+		});
+		window.location.href = `/forms/qa-similarity?${params.toString()}`;
+	}
+
 	function resetFilters() {
 		router.get(
 			'/forms/qa-similarity',
@@ -138,6 +147,17 @@ export default function QaSimilarityIndex({
 							<Button type="button" variant="outline" onClick={resetFilters} className="w-full">
 								<FilterX className="mr-1.5 h-4 w-4" />
 								Reset
+							</Button>
+
+							<Button
+								type="button"
+								variant="outline"
+								onClick={exportCsv}
+								disabled={rows.total === 0}
+								className="w-full border-blue-200 bg-blue-50 text-blue-700 shadow-sm hover:bg-blue-100 hover:text-blue-800 disabled:border-slate-200 disabled:bg-slate-50 disabled:text-slate-400"
+							>
+								<Download className="mr-1.5 h-4 w-4" />
+								Export CSV
 							</Button>
 						</div>
 					</CardHeader>

@@ -15,10 +15,11 @@ use Illuminate\Http\Request;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Inertia\Inertia;
 use Inertia\Response;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class QaSubmissionSimilarityController extends Controller
 {
-    public function index(Request $request): Response
+    public function index(Request $request): Response|StreamedResponse
     {
         $user = $request->user();
         if (! $user || ! $user->can('submit form as qa manager')) {
@@ -203,6 +204,10 @@ class QaSubmissionSimilarityController extends Controller
             ])
             ->values();
 
+        if ($request->input('export') === 'csv') {
+            return $this->streamSimilarityCsv($rows);
+        }
+
         $perPage = 25;
         $page = max(1, (int) $request->input('page', 1));
         $paginator = new LengthAwarePaginator(
@@ -231,6 +236,42 @@ class QaSubmissionSimilarityController extends Controller
                 'fiscal_year_id' => $yearFilter,
                 'fiscal_month_id' => $monthFilter,
             ],
+        ]);
+    }
+
+    /**
+     * @param  \Illuminate\Support\Collection<int, array<string, mixed>>  $rows
+     */
+    private function streamSimilarityCsv($rows): StreamedResponse
+    {
+        $filename = 'qa_similarity_' . date('Y-m-d') . '.csv';
+
+        return response()->streamDownload(function () use ($rows) {
+            $file = fopen('php://output', 'w');
+            fputs($file, "\xEF\xBB\xBF");
+            fputcsv($file, [
+                'Branch',
+                'Department',
+                'Employee Name',
+                'Form',
+                'Form Type',
+                'Similar Questions',
+                'Similarity %',
+            ]);
+            foreach ($rows as $row) {
+                fputcsv($file, [
+                    $row['branch_name'],
+                    $row['department_name'],
+                    $row['employee_name'],
+                    $row['form_title'],
+                    $row['form_type_label'],
+                    $row['similarity_percent'] . '%(' . $row['match_count'] . '/' . $row['similar_questions'] . ')',
+                    $row['similarity_percent'] . '%',
+                ]);
+            }
+            fclose($file);
+        }, $filename, [
+            'Content-Type' => 'text/csv; charset=UTF-8',
         ]);
     }
 
