@@ -3,6 +3,8 @@
 namespace App\Http\Controllers\Training;
 
 use App\Http\Controllers\Controller;
+use App\Models\Branch;
+use App\Models\Department;
 use App\Models\FiscalMonth;
 use App\Models\FiscalYear;
 use App\Models\Training\EvaluationResultOverride;
@@ -33,12 +35,14 @@ class TdKpiAssignmentController extends Controller
         if ($trainingTypeId = $request->input('training_type_id')) {
             $overrideQuery->where('training_type_id', $trainingTypeId);
         }
+        $this->applyAssignmentListFilters($overrideQuery, $request, 'evaluation_result');
 
         $requestQuery = TrainingRequest::query();
         $this->applyTraineeFilters($requestQuery, $request);
         if ($trainingTypeId) {
             $requestQuery->where('training_type_id', $trainingTypeId);
         }
+        $this->applyAssignmentListFilters($requestQuery, $request, 'training_request');
 
         $overrideQuery->selectRaw("'evaluation_result' as source, evaluation_result_overrides.id as id, evaluation_result_overrides.created_at as created_at");
         $requestQuery->selectRaw("'training_request' as source, training_requests.id as id, training_requests.created_at as created_at");
@@ -146,7 +150,18 @@ class TdKpiAssignmentController extends Controller
                 ->orderBy('training_name')
                 ->get(['id', 'training_name'])
                 ->map(fn ($m) => ['id' => $m->id, 'name' => $m->training_name]),
-            'request' => $request->only(['search', 'branch_id', 'department_id', 'training_type_id']),
+            'branches' => Branch::query()->orderBy('name')->get(['id', 'name']),
+            'departments' => Department::query()->orderBy('name')->get(['id', 'name']),
+            'request' => $request->only([
+                'search',
+                'branch_id',
+                'department_id',
+                'training_type_id',
+                'training_module_id',
+                'is_training_held',
+                'attendance',
+                'source',
+            ]),
         ]);
     }
 
@@ -250,6 +265,9 @@ class TdKpiAssignmentController extends Controller
                 ->get()
             : $existing;
 
+        $fromEvaluation = $override && $existing->contains(
+            fn (TdKpiAssignment $assignment) => (bool) $assignment->content_from_evaluation
+        );
         $assessmentsGenerated = $existing->contains(fn (TdKpiAssignment $a) => $a->assessment_id !== null);
         $groupContentLocked = $groupAssignments->contains(fn (TdKpiAssignment $a) => $a->assessment_id !== null);
         $lockedContentId = $groupContentLocked
@@ -280,7 +298,12 @@ class TdKpiAssignmentController extends Controller
             $proposedEnd = $savedProposed->proposed_training_end_at;
         }
 
-        if ($groupContentLocked) {
+        if ($fromEvaluation) {
+            if ($existing->contains(fn (TdKpiAssignment $assignment) => $assignment->assessment_id !== null)) {
+                $isHeld = true;
+                $attendance = true;
+            }
+        } elseif ($groupContentLocked) {
             if ((int) $contentId !== (int) $lockedContentId) {
                 return Redirect::back()->withErrors([
                     'assigned_training_content_id' => 'Training content cannot be changed after training is held and attendance is recorded.',
@@ -295,7 +318,10 @@ class TdKpiAssignmentController extends Controller
             $attendance = true;
         }
 
-        if (($isHeld || $attendance) && ! $contentId) {
+        $evaluationHasContent = $fromEvaluation && $existing->contains(
+            fn (TdKpiAssignment $assignment) => $assignment->assigned_training_content_id !== null
+        );
+        if (($isHeld || $attendance) && ! $contentId && ! $evaluationHasContent) {
             return Redirect::back()->withErrors([
                 'assigned_training_content_id' => 'Assign training content before marking training held or attendance.',
             ])->withInput();
@@ -307,7 +333,7 @@ class TdKpiAssignmentController extends Controller
             ])->withInput();
         }
 
-        if (! $contentId) {
+        if (! $contentId && ! $evaluationHasContent) {
             $isHeld = false;
             $attendance = false;
         }
@@ -367,7 +393,9 @@ class TdKpiAssignmentController extends Controller
             'assigned_by' => auth()->id(),
         ];
 
-        $result = $this->commitAssignmentState($existing, $trainingRequest, $shared, $contentId, $isHeld, $attendance);
+        $result = $fromEvaluation
+            ? $this->commitEvaluationModuleGroup($existing, $shared, $isHeld, $attendance)
+            : $this->commitAssignmentState($existing, $trainingRequest, $shared, $contentId, $isHeld, $attendance);
         if (! $result['ok']) {
             return Redirect::back()->withErrors([
                 $result['field'] => $result['message'],
@@ -808,6 +836,165 @@ class TdKpiAssignmentController extends Controller
     }
 
     /**
+     * Evaluation Results can assign several modules at once. Proposed times, held,
+     * and attendance stay shared. Each module keeps its own content and assessment.
+     *
+     * @param  \Illuminate\Support\Collection<int, TdKpiAssignment>  $existing
+     * @param  array<string, mixed>  $shared
+     * @return array{ok: bool, field?: string, message?: string}
+     */
+    private function commitEvaluationModuleGroup($existing, array $shared, bool $isHeld, bool $attendance): array
+    {
+        $groups = $existing->groupBy(
+            fn (TdKpiAssignment $assignment) => (int) ($assignment->assigned_training_content_id ?? 0)
+        );
+
+        $plans = [];
+        $missingContentIds = [];
+
+        foreach ($groups as $contentId => $rows) {
+            $contentId = (int) $contentId;
+            $shouldGenerate = $contentId > 0 && $isHeld && $attendance;
+            $activeAssessments = collect();
+
+            if ($shouldGenerate) {
+                $activeAssessments = TdKpiAssessment::query()
+                    ->where('training_module_id', $contentId)
+                    ->where('status', 'active')
+                    ->orderBy('id')
+                    ->get();
+
+                if ($activeAssessments->isEmpty()) {
+                    $missingContentIds[] = $contentId;
+                }
+            }
+
+            $plans[] = [
+                'content_id' => $contentId,
+                'rows' => $rows,
+                'generate' => $shouldGenerate && $activeAssessments->isNotEmpty() && $missingContentIds === [],
+                'assessments' => $activeAssessments,
+            ];
+        }
+
+        $generateAny = $missingContentIds === [] && $isHeld && $attendance;
+
+        DB::transaction(function () use ($plans, $shared, $generateAny) {
+            foreach ($plans as $plan) {
+                $rowShared = [
+                    ...$shared,
+                    'assigned_training_content_id' => $plan['content_id'] > 0 ? $plan['content_id'] : null,
+                    'content_from_evaluation' => true,
+                ];
+
+                $alreadyAssessed = $plan['rows']->contains(
+                    fn (TdKpiAssignment $assignment) => $assignment->assessment_id !== null
+                );
+                if (! $generateAny || ! $plan['generate']) {
+                    if ($alreadyAssessed) {
+                        foreach ($plan['rows'] as $row) {
+                            $payload = $rowShared;
+                            unset($payload['assigned_training_content_id']);
+                            if ($row->isSubmitted()) {
+                                unset($payload['is_training_held'], $payload['attendance']);
+                            }
+                            $row->update($payload);
+                        }
+                        continue;
+                    }
+
+                    $this->syncContentDraft($plan['rows'], [
+                        ...$rowShared,
+                        'assessment_id' => null,
+                        'post_assessment_score' => null,
+                    ]);
+                    continue;
+                }
+
+                $usedIds = [];
+                foreach ($plan['assessments'] as $assessment) {
+                    $row = $plan['rows']->first(
+                        fn (TdKpiAssignment $assignment) => (int) $assignment->assessment_id === (int) $assessment->id
+                            && ! in_array($assignment->id, $usedIds, true)
+                    );
+
+                    if (! $row) {
+                        $row = $plan['rows']->first(
+                            fn (TdKpiAssignment $assignment) => $assignment->assessment_id === null
+                                && ! $assignment->isSubmitted()
+                                && ! in_array($assignment->id, $usedIds, true)
+                        );
+                    }
+
+                    $payload = [
+                        ...$rowShared,
+                        'assessment_id' => $assessment->id,
+                    ];
+
+                    if ($row) {
+                        if ($row->isSubmitted()) {
+                            unset($payload['is_training_held'], $payload['attendance'], $payload['assigned_training_content_id']);
+                        }
+                        $usedIds[] = $row->id;
+                        $row->update($payload);
+                    } else {
+                        $created = TdKpiAssignment::create([
+                            ...$payload,
+                            'post_assessment_score' => null,
+                        ]);
+                        $usedIds[] = $created->id;
+                    }
+                }
+
+                $plan['rows']
+                    ->filter(fn (TdKpiAssignment $assignment) => ! in_array($assignment->id, $usedIds, true) && ! $assignment->isSubmitted())
+                    ->each(fn (TdKpiAssignment $assignment) => $assignment->delete());
+            }
+        });
+
+        if ($missingContentIds !== []) {
+            $names = RecurringTrainingModule::query()
+                ->whereIn('id', $missingContentIds)
+                ->orderBy('training_name')
+                ->pluck('training_name')
+                ->implode(', ');
+
+            return [
+                'ok' => false,
+                'field' => 'assigned_training_content_id',
+                'message' => 'Add an active assessment for ' . ($names !== '' ? $names : 'each selected module') . '.',
+            ];
+        }
+
+        return ['ok' => true];
+    }
+
+    /**
+     * @param  \Illuminate\Support\Collection<int, TdKpiAssignment>  $rows
+     * @param  array<string, mixed>  $payload
+     */
+    private function syncContentDraft($rows, array $payload): void
+    {
+        $rows = collect($rows)->values();
+        $draft = $rows->first(fn (TdKpiAssignment $assignment) => ! $assignment->isSubmitted());
+
+        if ($draft) {
+            $draft->update($payload);
+            $rows->each(function (TdKpiAssignment $assignment) use ($draft) {
+                if ($assignment->id !== $draft->id && ! $assignment->isSubmitted()) {
+                    $assignment->delete();
+                }
+            });
+
+            return;
+        }
+
+        if ($rows->isEmpty()) {
+            TdKpiAssignment::create($payload);
+        }
+    }
+
+    /**
      * Persist held/attendance/content state and generate assessments when needed.
      *
      * @param  \Illuminate\Support\Collection<int, TdKpiAssignment>  $existing
@@ -1055,7 +1242,12 @@ class TdKpiAssignmentController extends Controller
             'assigned_by' => auth()->id(),
         ];
 
-        $result = $this->commitAssignmentState($existing, $trainingRequest, $shared, $contentId, $isHeld, $attendance);
+        $fromEvaluation = $override && $existing->contains(
+            fn (TdKpiAssignment $assignment) => (bool) $assignment->content_from_evaluation
+        );
+        $result = $fromEvaluation
+            ? $this->commitEvaluationModuleGroup($existing, $shared, $isHeld, $attendance)
+            : $this->commitAssignmentState($existing, $trainingRequest, $shared, $contentId, $isHeld, $attendance);
         if (! $result['ok']) {
             return ['status' => 'skipped', 'reason' => 'missing_assessment'];
         }
@@ -1317,6 +1509,44 @@ class TdKpiAssignmentController extends Controller
         }
     }
 
+    private function applyAssignmentListFilters($query, Request $request, string $source): void
+    {
+        if ($request->input('source') === 'evaluation_result' && $source === 'training_request') {
+            $query->whereRaw('1 = 0');
+        }
+        if ($request->input('source') === 'training_request' && $source === 'evaluation_result') {
+            $query->whereRaw('1 = 0');
+        }
+
+        if ($moduleId = $request->input('training_module_id')) {
+            if ($source === 'evaluation_result') {
+                $query->where(function ($inner) use ($moduleId) {
+                    $inner->where('requested_module_id', $moduleId)
+                        ->orWhereHas('requestedModules', fn ($modules) => $modules->where('recurring_training_modules.id', $moduleId))
+                        ->orWhereHas('assignments', fn ($assignments) => $assignments->where('assigned_training_content_id', $moduleId));
+                });
+            } else {
+                $query->where(function ($inner) use ($moduleId) {
+                    $inner->where('recurring_module_id', $moduleId)
+                        ->orWhereHas('assignments', fn ($assignments) => $assignments->where('assigned_training_content_id', $moduleId));
+                });
+            }
+        }
+
+        foreach (['is_training_held', 'attendance'] as $field) {
+            $value = $request->input($field);
+            if ($value !== 'yes' && $value !== 'no') {
+                continue;
+            }
+
+            if ($value === 'yes') {
+                $query->whereHas('assignments', fn ($assignments) => $assignments->where($field, true));
+            } else {
+                $query->whereDoesntHave('assignments', fn ($assignments) => $assignments->where($field, true));
+            }
+        }
+    }
+
     /**
      * @return array<int, string>
      */
@@ -1328,6 +1558,7 @@ class TdKpiAssignmentController extends Controller
             'employee.department:id,name',
             'trainingType:id,name',
             'requestedModule:id,training_name',
+            'requestedModules:id,training_name',
             'fiscalYear:id,name',
             'fiscalMonth:id,name',
             'assignments.assignedTrainingContent:id,training_name',
@@ -1396,12 +1627,14 @@ class TdKpiAssignmentController extends Controller
             'training_type_id' => $assignment?->training_type_id ?? $override->training_type_id,
             'assigned_training_content_id' => $assignment?->assigned_training_content_id,
             'assessment_id' => $assignment?->assessment_id,
+            'content_from_evaluation' => (bool) ($assignment?->content_from_evaluation),
             'content_locked' => $contentLocked,
             'attendance_locked' => $contentLocked,
             'note' => [
-                'from' => 'Checklist inspection',
+                'from' => 'Evaluation results',
                 'proposed_date' => $override->requested_training_date?->format('Y-m-d'),
-                'module' => $override->requestedModule?->training_name,
+                'module' => $override->requestedModules->pluck('training_name')->filter()->implode(', ')
+                    ?: $override->requestedModule?->training_name,
                 'extra_info' => $override->request_extra_info,
             ],
         ]);
@@ -1455,6 +1688,7 @@ class TdKpiAssignmentController extends Controller
             'training_type_id' => $assignment?->training_type_id ?? $trainingRequest->training_type_id,
             'assigned_training_content_id' => $assignment?->assigned_training_content_id,
             'assessment_id' => $assignment?->assessment_id,
+            'content_from_evaluation' => false,
             'content_locked' => $contentLocked,
             'attendance_locked' => $attendanceLocked,
             'note' => [

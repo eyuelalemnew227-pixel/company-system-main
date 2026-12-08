@@ -10,6 +10,7 @@ use App\Models\User;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 
@@ -64,6 +65,16 @@ class EvaluationResultOverride extends Model
     public function requestedModule(): BelongsTo
     {
         return $this->belongsTo(RecurringTrainingModule::class, 'requested_module_id');
+    }
+
+    public function requestedModules(): BelongsToMany
+    {
+        return $this->belongsToMany(
+            RecurringTrainingModule::class,
+            'evaluation_result_override_modules',
+            'evaluation_result_override_id',
+            'recurring_training_module_id'
+        )->withTimestamps();
     }
 
     public function updater(): BelongsTo

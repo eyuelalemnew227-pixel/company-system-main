@@ -11,6 +11,12 @@ import { Head, Link, useForm } from '@inertiajs/react';
 import { useMemo } from 'react';
 
 type Option = { id: number; name: string };
+type ChecklistSection = { id: number; title: string };
+type ChecklistOption = {
+	id: number;
+	title: string;
+	sections: ChecklistSection[];
+};
 
 type ModuleForm = {
 	id: number;
@@ -19,6 +25,9 @@ type ModuleForm = {
 	conducting_department_id: number;
 	trainer_employee_id: number;
 	targeted_department_id: number | null;
+	form_id: number | null;
+	form_section_id: number | null;
+	score_threshold_percent: number | '';
 };
 
 function sortByName(options: Option[]) {
@@ -29,10 +38,12 @@ export default function RecurringModuleEdit({
 	module,
 	departments = [],
 	employees = [],
+	checklists = [],
 }: {
 	module: ModuleForm;
 	departments: Option[];
 	employees: Option[];
+	checklists: ChecklistOption[];
 }) {
 	const breadcrumbs: BreadcrumbItem[] = [
 		{ title: 'TD KPI', href: '/training/td-kpi/recurring-modules' },
@@ -49,7 +60,21 @@ export default function RecurringModuleEdit({
 		conducting_department_id: String(module.conducting_department_id),
 		trainer_employee_id: String(module.trainer_employee_id),
 		targeted_department_id: module.targeted_department_id ? String(module.targeted_department_id) : 'all',
+		form_id: module.form_id ? String(module.form_id) : '',
+		form_section_id: module.form_section_id ? String(module.form_section_id) : '',
+		score_threshold_percent: module.score_threshold_percent === '' || module.score_threshold_percent === null
+			? ''
+			: String(module.score_threshold_percent),
 	});
+
+	const checklistOptions = useMemo(
+		() => checklists.map((checklist) => ({ id: checklist.id, name: checklist.title })),
+		[checklists],
+	);
+	const sectionOptions = useMemo(() => {
+		const checklist = checklists.find((item) => String(item.id) === String(data.form_id));
+		return (checklist?.sections ?? []).map((section) => ({ id: section.id, name: section.title }));
+	}, [checklists, data.form_id]);
 
 	function submit(e: React.FormEvent) {
 		e.preventDefault();
@@ -130,6 +155,57 @@ export default function RecurringModuleEdit({
 								/>
 								<p className="mt-1 text-xs text-muted-foreground">Defaults to all departments.</p>
 								<InputError message={errors.targeted_department_id} />
+							</div>
+							<div>
+								<Label>Checklist</Label>
+								<SearchableSelect
+									options={checklistOptions}
+									value={data.form_id}
+									onValueChange={(value) => {
+										setData({
+											...data,
+											form_id: value,
+											form_section_id: value === data.form_id ? data.form_section_id : '',
+										});
+									}}
+									placeholder="Select checklist"
+									searchPlaceholder="Search checklists..."
+									emptyText="No checklists found."
+								/>
+								<p className="mt-1 text-xs text-muted-foreground">
+									Every checklist with form type 2. The selected checklist filters the sections below.
+								</p>
+								<InputError message={errors.form_id} />
+							</div>
+							<div>
+								<Label>Section</Label>
+								<SearchableSelect
+									options={sectionOptions}
+									value={data.form_section_id}
+									onValueChange={(value) => setData('form_section_id', value)}
+									placeholder="Select section"
+									searchPlaceholder="Search sections..."
+									emptyText="No sections for this checklist."
+									disabled={!data.form_id}
+								/>
+								<InputError message={errors.form_section_id} />
+							</div>
+							<div>
+								<Label htmlFor="score_threshold_percent">Score rule (%)</Label>
+								<Input
+									id="score_threshold_percent"
+									type="number"
+									min={0}
+									max={100}
+									step="0.1"
+									value={data.score_threshold_percent}
+									onChange={(e) => setData('score_threshold_percent', e.target.value)}
+									placeholder="e.g. 75"
+								/>
+								<p className="mt-1 text-xs text-muted-foreground">
+									An employee who scores below this percentage on the selected section qualifies for this module. Automatic assignment will use this rule later.
+								</p>
+								<InputError message={errors.score_threshold_percent} />
 							</div>
 							<div className="flex justify-end gap-2">
 								<Link href="/training/td-kpi/recurring-modules">

@@ -8,6 +8,7 @@ import { Input } from '@/components/ui/input';
 import InputError from '@/components/input-error';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import TablePagination from '@/components/table-pagination';
@@ -40,7 +41,17 @@ type ResultRow = {
 	training_type_name: string | null;
 	requested_training_date: string | null;
 	requested_module_id: number | null;
+	requested_module_ids: number[];
 	request_extra_info: string | null;
+};
+
+type EligibleModule = {
+	id: number;
+	name: string;
+	section_title: string | null;
+	percentage: number | null;
+	score_label: string;
+	qualifies: boolean;
 };
 
 type Summary = {
@@ -105,7 +116,6 @@ export default function EvaluationResults({
 	rows,
 	summary,
 	trainingTypes = [],
-	trainingModules = [],
 	fiscalYears = [],
 	fiscalMonths = [],
 	filters,
@@ -122,7 +132,6 @@ export default function EvaluationResults({
 	};
 	summary: Summary;
 	trainingTypes: TrainingTypeOption[];
-	trainingModules: TrainingTypeOption[];
 	fiscalYears: FiscalOption[];
 	fiscalMonths: FiscalOption[];
 	filters: Filters;
@@ -133,16 +142,20 @@ export default function EvaluationResults({
 	const [dateFrom, setDateFrom] = useState(filters.date_from || '');
 	const [dateTo, setDateTo] = useState(filters.date_to || '');
 	const [editRow, setEditRow] = useState<ResultRow | null>(null);
+	const [eligibleModules, setEligibleModules] = useState<EligibleModule[]>([]);
+	const [modulesLoading, setModulesLoading] = useState(false);
+	const [modulesError, setModulesError] = useState('');
 
 	const { data, setData, put, processing, errors, reset, clearErrors } = useForm({
 		employee_id: '',
 		form_id: '',
+		submission_id: '',
 		fiscal_year_id: '',
 		fiscal_month_id: '',
 		next_action: 'na' as ResultRow['next_action'],
 		training_type_id: '',
 		requested_training_date: '',
-		requested_module_id: '',
+		requested_module_ids: [] as string[],
 		request_extra_info: '',
 		score: '' as string,
 		status_label: '',
@@ -239,15 +252,22 @@ export default function EvaluationResults({
 		if (!row.fiscal_year_id || !row.fiscal_month_id) return;
 		clearErrors();
 		setEditRow(row);
+		const selectedIds = (row.requested_module_ids?.length
+			? row.requested_module_ids
+			: row.requested_module_id
+				? [row.requested_module_id]
+				: []
+		).map(String);
 		setData({
 			employee_id: String(row.employee_id),
 			form_id: String(row.form_id),
+			submission_id: String(row.submission_id),
 			fiscal_year_id: String(row.fiscal_year_id),
 			fiscal_month_id: String(row.fiscal_month_id),
 			next_action: row.next_action,
 			training_type_id: row.training_type_id ? String(row.training_type_id) : '',
 			requested_training_date: row.requested_training_date ?? '',
-			requested_module_id: row.requested_module_id ? String(row.requested_module_id) : '',
+			requested_module_ids: selectedIds,
 			request_extra_info: row.request_extra_info ?? '',
 			score: row.score === null || row.score === undefined ? '' : String(row.score),
 			status_label: row.status_label ?? '',
@@ -256,9 +276,59 @@ export default function EvaluationResults({
 
 	function closeEditDialog() {
 		setEditRow(null);
+		setEligibleModules([]);
+		setModulesError('');
 		reset();
 		clearErrors();
 	}
+
+	useEffect(() => {
+		if (!editRow || data.next_action !== 'training') {
+			setEligibleModules([]);
+			setModulesError('');
+			setModulesLoading(false);
+			return;
+		}
+
+		const controller = new AbortController();
+		const params = new URLSearchParams({
+			submission_id: String(editRow.submission_id),
+			employee_id: String(editRow.employee_id),
+			form_id: String(editRow.form_id),
+		});
+		const includeIds = editRow.requested_module_ids?.length
+			? editRow.requested_module_ids
+			: editRow.requested_module_id
+				? [editRow.requested_module_id]
+				: [];
+		includeIds.forEach((id) => params.append('include_ids[]', String(id)));
+
+		setModulesLoading(true);
+		setModulesError('');
+		fetch(`/forms/evaluation-results/eligible-modules?${params.toString()}`, {
+			headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+			signal: controller.signal,
+		})
+			.then(async (response) => {
+				if (!response.ok) {
+					throw new Error('Could not load training modules.');
+				}
+				return response.json();
+			})
+			.then((body: { modules?: EligibleModule[] }) => {
+				setEligibleModules(body.modules ?? []);
+			})
+			.catch((error: unknown) => {
+				if (error instanceof DOMException && error.name === 'AbortError') return;
+				setEligibleModules([]);
+				setModulesError('Could not load training modules for this result.');
+			})
+			.finally(() => {
+				if (!controller.signal.aborted) setModulesLoading(false);
+			});
+
+		return () => controller.abort();
+	}, [editRow, data.next_action]);
 
 	function submitEdit(e: React.FormEvent) {
 		e.preventDefault();
@@ -650,7 +720,7 @@ export default function EvaluationResults({
 
 			{/* Edit Next Action Dialog */}
 			<Dialog open={!!editRow} onOpenChange={(open) => !open && closeEditDialog()}>
-				<DialogContent className="sm:max-w-md">
+				<DialogContent className="sm:max-w-lg">
 					<DialogHeader>
 						<DialogTitle>Edit Next Action</DialogTitle>
 						<DialogDescription>
@@ -680,7 +750,7 @@ export default function EvaluationResults({
 											next_action: nextAction,
 											training_type_id: '',
 											requested_training_date: '',
-											requested_module_id: '',
+											requested_module_ids: [],
 											request_extra_info: '',
 										});
 										return;
@@ -737,26 +807,55 @@ export default function EvaluationResults({
 									<InputError message={errors.requested_training_date} />
 								</div>
 								<div className="space-y-1.5">
-									<Label htmlFor="requested_module_id">Training module *</Label>
-									<Select
-										value={data.requested_module_id || 'none'}
-										onValueChange={(value) =>
-											setData('requested_module_id', value === 'none' ? '' : value)
-										}
-									>
-										<SelectTrigger id="requested_module_id">
-											<SelectValue placeholder="Select training module" />
-										</SelectTrigger>
-										<SelectContent>
-											<SelectItem value="none">None</SelectItem>
-											{trainingModules.map((module) => (
-												<SelectItem key={module.id} value={String(module.id)}>
-													{module.name}
-												</SelectItem>
-											))}
-										</SelectContent>
-									</Select>
-									<InputError message={errors.requested_module_id} />
+									<Label>Training modules *</Label>
+
+									{modulesLoading && (
+										<p className="text-sm text-muted-foreground">Loading modules for this result...</p>
+									)}
+									{modulesError && <p className="text-sm text-red-600">{modulesError}</p>}
+									{!modulesLoading && !modulesError && eligibleModules.length === 0 && (
+										<p className="text-sm text-muted-foreground">
+											No modules match. Link a module to a section on this checklist and set a score rule above this employee's section score.
+										</p>
+									)}
+									<div className="max-h-64 space-y-2 overflow-y-auto">
+										{eligibleModules.map((module) => {
+											const selected = data.requested_module_ids.includes(String(module.id));
+											return (
+												<label
+													key={module.id}
+													className="flex cursor-pointer items-center gap-3 rounded-md border px-3 py-2"
+												>
+													<Checkbox
+														checked={selected}
+														onCheckedChange={(checked) => {
+															const id = String(module.id);
+															const next =
+																checked === true
+																	? data.requested_module_ids.includes(id)
+																		? data.requested_module_ids
+																		: [...data.requested_module_ids, id]
+																	: data.requested_module_ids.filter((value) => value !== id);
+															setData('requested_module_ids', next);
+														}}
+													/>
+													<span className="min-w-0 flex-1">
+														<span className="block text-sm font-medium">{module.name}</span>
+														{module.section_title && (
+															<span className="block text-xs text-muted-foreground">{module.section_title}</span>
+														)}
+														{!module.qualifies && (
+															<span className="block text-xs text-muted-foreground">
+																Previously selected. This section is no longer below the score rule.
+															</span>
+														)}
+													</span>
+													<span className="shrink-0 font-mono text-sm">{module.score_label}</span>
+												</label>
+											);
+										})}
+									</div>
+									<InputError message={errors.requested_module_ids} />
 								</div>
 								<div className="space-y-1.5">
 									<Label htmlFor="request_extra_info">Extra info</Label>

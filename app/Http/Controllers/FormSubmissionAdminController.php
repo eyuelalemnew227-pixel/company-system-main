@@ -7,6 +7,7 @@ use App\Models\Department;
 use App\Models\Employee;
 use App\Models\FiscalMonth;
 use App\Models\Form;
+use App\Models\FormQuestion;
 use App\Models\FormSubmission;
 use App\Models\MemoTemplate;
 use App\Models\Training\EvaluationResultOverride;
@@ -15,7 +16,9 @@ use App\Models\Training\TrainingType;
 use App\Models\User;
 use App\Services\Forms\InspectorChecklistChampionAccess;
 use App\Services\SimpleXlsxWriter;
+use App\Services\Training\EvaluationAssignmentSync;
 use Carbon\Carbon;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Pagination\LengthAwarePaginator;
@@ -188,11 +191,13 @@ class FormSubmissionAdminController extends Controller
                             }
 
                             if (!isset($empSectionScores[$empKey][$secId])) {
-                                $empSectionScores[$empKey][$secId] = ['weight' => $secWeight, 'earned' => 0, 'total' => 0];
+                                $empSectionScores[$empKey][$secId] = ['weight' => $secWeight, 'earned' => 0, 'total' => 0, 'question_earned' => 0, 'question_total' => 0];
                             }
                             $empSectionScores[$empKey][$secId]['total'] += $qWeight;
+                            $empSectionScores[$empKey][$secId]['question_total'] += 1;
                             if ($isYes) {
                                 $empSectionScores[$empKey][$secId]['earned'] += $qWeight;
+                                $empSectionScores[$empKey][$secId]['question_earned'] += 1;
                             }
                         }
                     }
@@ -221,12 +226,14 @@ class FormSubmissionAdminController extends Controller
                         $employeeScoresMatrix[$empIdKey]['total_points'] += max(1, $numVal);
 
                         if (!isset($empSectionScores[$empIdKey][$secId])) {
-                            $empSectionScores[$empIdKey][$secId] = ['weight' => $secWeight, 'earned' => 0, 'total' => 0];
+                            $empSectionScores[$empIdKey][$secId] = ['weight' => $secWeight, 'earned' => 0, 'total' => 0, 'question_earned' => 0, 'question_total' => 0];
                         }
                         if ($numVal > 0) {
                             $empSectionScores[$empIdKey][$secId]['earned'] += $numVal;
+                            $empSectionScores[$empIdKey][$secId]['question_earned'] += 1;
                         }
                         $empSectionScores[$empIdKey][$secId]['total'] += max(1, $numVal);
+                        $empSectionScores[$empIdKey][$secId]['question_total'] += 1;
                     }
                 }
             }
@@ -280,6 +287,7 @@ class FormSubmissionAdminController extends Controller
         unset($empScore);
 
         $submission->employee_scores = $scoresList;
+        $submission->section_scores_by_employee = $this->formatEmployeeSectionScores($empSectionScores, $sectionsById);
 
         if (!empty($scoresList)) {
             $validPercentages = array_filter(array_column($scoresList, 'percentage'), fn ($p) => $p !== null);
@@ -1813,7 +1821,7 @@ class FormSubmissionAdminController extends Controller
             $branches = \App\Models\Branch::pluck('name', 'id');
 
             $overrides = EvaluationResultOverride::query()
-                ->with(['trainingType:id,name', 'requestedModule:id,training_name'])
+                ->with(['trainingType:id,name', 'requestedModule:id,training_name', 'requestedModules:id,training_name'])
                 ->whereIn('form_id', $formIds)
                 ->get()
                 ->keyBy(fn (EvaluationResultOverride $override) => $override->employee_id . '|' . $override->form_id . '|' . $override->fiscal_month_id);
@@ -1874,6 +1882,7 @@ class FormSubmissionAdminController extends Controller
                     $trainingTypeName = null;
                     $requestedTrainingDate = null;
                     $requestedModuleId = null;
+                    $requestedModuleIds = [];
                     $requestExtraInfo = null;
 
                     if ($matchedMonth) {
@@ -1885,6 +1894,10 @@ class FormSubmissionAdminController extends Controller
                             $trainingTypeName = $override->trainingType?->name;
                             $requestedTrainingDate = $override->requested_training_date?->format('Y-m-d');
                             $requestedModuleId = $override->requested_module_id;
+                            $requestedModuleIds = $override->requestedModules->pluck('id')->map(fn ($id) => (int) $id)->all();
+                            if ($requestedModuleIds === [] && $requestedModuleId) {
+                                $requestedModuleIds = [(int) $requestedModuleId];
+                            }
                             $requestExtraInfo = $override->request_extra_info;
                         }
                     }
@@ -1910,6 +1923,7 @@ class FormSubmissionAdminController extends Controller
                         'training_type_name' => $trainingTypeName,
                         'requested_training_date' => $requestedTrainingDate,
                         'requested_module_id' => $requestedModuleId,
+                        'requested_module_ids' => $requestedModuleIds,
                         'request_extra_info' => $requestExtraInfo,
                     ];
                 }
@@ -2046,6 +2060,16 @@ class FormSubmissionAdminController extends Controller
         if ($request->input('requested_module_id') === '' || $request->input('requested_module_id') === 'none') {
             $request->merge(['requested_module_id' => null]);
         }
+        if ($request->input('submission_id') === '') {
+            $request->merge(['submission_id' => null]);
+        }
+        $moduleIds = $request->input('requested_module_ids', []);
+        if (! is_array($moduleIds)) {
+            $moduleIds = [];
+        }
+        $request->merge([
+            'requested_module_ids' => array_values(array_filter($moduleIds, fn ($id) => $id !== '' && $id !== null && $id !== 'none')),
+        ]);
         if ($request->input('requested_training_date') === '') {
             $request->merge(['requested_training_date' => null]);
         }
@@ -2083,21 +2107,32 @@ class FormSubmissionAdminController extends Controller
                 'nullable',
                 'date',
             ],
-            'requested_module_id' => [
+            'submission_id' => [
                 Rule::requiredIf($isTraining),
                 'nullable',
-                'exists:recurring_training_modules,id',
+                'exists:form_submissions,id',
             ],
+            'requested_module_ids' => [
+                Rule::requiredIf($isTraining),
+                'array',
+                Rule::when($isTraining, ['min:1']),
+            ],
+            'requested_module_ids.*' => ['integer', 'distinct', 'exists:recurring_training_modules,id'],
             'request_extra_info' => ['nullable', 'string'],
             'score' => ['nullable', 'numeric'],
             'status_label' => ['nullable', 'string', 'max:100'],
         ]);
+
+        $moduleIds = array_map('intval', $validated['requested_module_ids'] ?? []);
 
         if ($validated['next_action'] !== 'training') {
             $validated['training_type_id'] = null;
             $validated['requested_training_date'] = null;
             $validated['requested_module_id'] = null;
             $validated['request_extra_info'] = null;
+            $moduleIds = [];
+        } else {
+            $validated['requested_module_id'] = $moduleIds[0] ?? null;
         }
 
         $user = auth()->user();
@@ -2109,7 +2144,39 @@ class FormSubmissionAdminController extends Controller
             abort(403, 'You can only update evaluation results for your assigned inspector checklist forms.');
         }
 
-        EvaluationResultOverride::updateOrCreate(
+        if ($validated['next_action'] === 'training') {
+            $existingOverride = EvaluationResultOverride::query()
+                ->with('requestedModules:id')
+                ->where('employee_id', $validated['employee_id'])
+                ->where('form_id', $validated['form_id'])
+                ->where('fiscal_month_id', $validated['fiscal_month_id'])
+                ->first();
+            $alreadySelected = $existingOverride
+                ? $existingOverride->requestedModules->pluck('id')->map(fn ($id) => (int) $id)->all()
+                : [];
+            if ($existingOverride?->requested_module_id) {
+                $alreadySelected[] = (int) $existingOverride->requested_module_id;
+            }
+            $eligible = $this->eligibleTrainingModulesForSubmission(
+                (int) $validated['submission_id'],
+                (int) $validated['employee_id'],
+                (int) $validated['form_id'],
+                $moduleIds
+            );
+            $qualifyingIds = array_column(
+                array_filter($eligible, fn (array $row) => ! empty($row['qualifies'])),
+                'id'
+            );
+            $allowedIds = array_values(array_unique(array_merge($qualifyingIds, $alreadySelected)));
+            $rejected = array_values(array_diff($moduleIds, $allowedIds));
+            if ($rejected !== []) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'requested_module_ids' => 'Select modules linked to this checklist whose section score is below the module score rule.',
+                ]);
+            }
+        }
+
+        $override = EvaluationResultOverride::updateOrCreate(
             [
                 'employee_id' => $validated['employee_id'],
                 'form_id' => $validated['form_id'],
@@ -2125,6 +2192,13 @@ class FormSubmissionAdminController extends Controller
                 'updated_by' => auth()->id(),
             ]
         );
+
+        if ($validated['next_action'] === 'training') {
+            $override->requestedModules()->sync($moduleIds);
+            app(EvaluationAssignmentSync::class)->sync($override, $moduleIds);
+        } else {
+            $override->requestedModules()->detach();
+        }
 
         if (in_array($validated['next_action'], ['warning', 'reward'], true)) {
             $prefill = $this->buildEvaluationMemoPrefill(
@@ -2143,6 +2217,301 @@ class FormSubmissionAdminController extends Controller
         }
 
         return Redirect::back()->with('message', 'Evaluation result updated successfully!');
+    }
+
+    public function evaluation_result_eligible_modules(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'submission_id' => ['required', 'exists:form_submissions,id'],
+            'employee_id' => ['required', 'exists:employees,id'],
+            'form_id' => ['required', 'exists:forms,id'],
+            'include_ids' => ['nullable', 'array'],
+            'include_ids.*' => ['integer'],
+        ]);
+
+        $user = auth()->user();
+        if (
+            $user
+            && ! $user->can('view form submissions')
+            && ! InspectorChecklistChampionAccess::canAccessFormViaEvaluationPermissions($user, (int) $validated['form_id'])
+        ) {
+            abort(403, 'You can only view evaluation results for your assigned inspector checklist forms.');
+        }
+
+        $includeIds = array_map('intval', $validated['include_ids'] ?? []);
+
+        return response()->json([
+            'modules' => $this->eligibleTrainingModulesForSubmission(
+                (int) $validated['submission_id'],
+                (int) $validated['employee_id'],
+                (int) $validated['form_id'],
+                $includeIds
+            ),
+        ]);
+    }
+
+    /**
+     * Modules linked to this checklist whose section score is below the module rule.
+     * Included ids stay in the list so a previously chosen module can be reviewed.
+     *
+     * @param  list<int>  $includeIds
+     * @return list<array<string, mixed>>
+     */
+    private function eligibleTrainingModulesForSubmission(int $submissionId, int $employeeId, int $formId, array $includeIds = []): array
+    {
+        $submission = FormSubmission::query()
+            ->with([
+                'formVersion:id,form_id',
+                'formVersion.sections',
+                'answers.question.inputType',
+                'answers.question.choices',
+                'answers.question.section',
+            ])
+            ->find($submissionId);
+
+        if (! $submission || (int) ($submission->formVersion?->form_id ?? 0) !== $formId) {
+            return [];
+        }
+
+        $employeeIds = $this->collectReferencedEmployeeIds(collect([$submission]));
+        $employeeIds[] = $employeeId;
+        $employees = Employee::query()
+            ->whereIn('id', array_values(array_unique($employeeIds)))
+            ->get(['id', 'first_name', 'last_name', 'employee_code', 'department_id', 'branch_id'])
+            ->keyBy('id');
+
+        $submission->employee_scores = [];
+        $submission->section_scores_by_employee = [];
+        $this->_calculateEmployeeScores($submission, $employees);
+        $this->attachLookupSubjectScore($submission, $employees);
+
+        $sectionScores = $submission->section_scores_by_employee[(string) $employeeId]
+            ?? $submission->section_scores_by_employee[$employeeId]
+            ?? [];
+
+        $modules = RecurringTrainingModule::query()
+            ->with('formSection:id,title')
+            ->where(function ($query) use ($formId, $includeIds) {
+                $query->where(function ($linked) use ($formId) {
+                    $linked->where('form_id', $formId)
+                        ->whereNotNull('form_section_id')
+                        ->whereNotNull('score_threshold_percent');
+                });
+                if ($includeIds !== []) {
+                    $query->orWhereIn('id', $includeIds);
+                }
+            })
+            ->get();
+
+        $rows = [];
+        foreach ($modules as $module) {
+            $score = $this->sectionScoreForLinkedModule($module, $submission, $sectionScores);
+            $percentage = is_array($score) && array_key_exists('percentage', $score) && $score['percentage'] !== null
+                ? (float) $score['percentage']
+                : null;
+            $threshold = $module->score_threshold_percent !== null ? (float) $module->score_threshold_percent : null;
+            $qualifies = $percentage !== null
+                && $threshold !== null
+                && $percentage < $threshold;
+            $included = in_array((int) $module->id, $includeIds, true);
+
+            if (! $qualifies && ! $included) {
+                continue;
+            }
+
+            $questionEarned = is_array($score) ? (int) ($score['question_earned'] ?? 0) : 0;
+            $questionTotal = is_array($score) ? (int) ($score['question_total'] ?? 0) : 0;
+
+            $rows[] = [
+                'id' => (int) $module->id,
+                'name' => $module->training_name,
+                'section_title' => $score['section_title'] ?? $module->formSection?->title,
+                'percentage' => $percentage,
+                'earned' => $questionEarned,
+                'total' => $questionTotal,
+                'score_label' => $percentage === null ? '—' : $this->formatSectionScoreLabel($percentage, $questionEarned, $questionTotal),
+                'qualifies' => $qualifies,
+            ];
+        }
+
+        usort($rows, function (array $a, array $b) {
+            $aScore = $a['percentage'];
+            $bScore = $b['percentage'];
+            if ($aScore === null && $bScore === null) {
+                return strcasecmp((string) $a['name'], (string) $b['name']);
+            }
+            if ($aScore === null) {
+                return 1;
+            }
+            if ($bScore === null) {
+                return -1;
+            }
+            if ($aScore === $bScore) {
+                return strcasecmp((string) $a['name'], (string) $b['name']);
+            }
+
+            return $aScore <=> $bScore;
+        });
+
+        return $rows;
+    }
+
+    /**
+     * The module stores one section id. A later checklist save creates a new section
+     * and copies the questions, keeping each question local_id. Use the stored section
+     * when this submission is on that version, otherwise the copied section.
+     *
+     * @param  array<int|string, array<string, mixed>>  $sectionScores
+     * @return array<string, mixed>|null
+     */
+    private function sectionScoreForLinkedModule(RecurringTrainingModule $module, FormSubmission $submission, array $sectionScores): ?array
+    {
+        $linkedSectionId = (int) ($module->form_section_id ?? 0);
+        if ($linkedSectionId <= 0) {
+            return null;
+        }
+
+        $direct = $sectionScores[$linkedSectionId] ?? $sectionScores[(string) $linkedSectionId] ?? null;
+        if (is_array($direct)) {
+            return $direct;
+        }
+
+        $versionSections = $submission->formVersion?->sections ?? collect();
+        $versionSectionIds = $versionSections->pluck('id')->map(fn ($id) => (int) $id)->all();
+        if ($versionSectionIds === [] || in_array($linkedSectionId, $versionSectionIds, true)) {
+            return null;
+        }
+
+        $matchedId = $this->matchingSectionId($linkedSectionId, $module->formSection?->title, $versionSections);
+        if ($matchedId === null) {
+            return null;
+        }
+
+        $matched = $sectionScores[$matchedId] ?? $sectionScores[(string) $matchedId] ?? null;
+
+        return is_array($matched) ? $matched : null;
+    }
+
+    /**
+     * @param  \Illuminate\Support\Collection<int, \App\Models\FormSection>  $versionSections
+     */
+    private function matchingSectionId(int $linkedSectionId, ?string $linkedTitle, $versionSections): ?int
+    {
+        $versionSectionIds = $versionSections->pluck('id')->map(fn ($id) => (int) $id)->all();
+        $linkedLocalIds = FormQuestion::query()
+            ->where('form_section_id', $linkedSectionId)
+            ->whereNotNull('local_id')
+            ->pluck('local_id')
+            ->map(fn ($id) => trim((string) $id))
+            ->filter(fn ($id) => $id !== '')
+            ->unique()
+            ->values();
+
+        $bestId = null;
+        $bestOverlap = 0;
+        if ($linkedLocalIds->isNotEmpty() && $versionSectionIds !== []) {
+            $overlaps = FormQuestion::query()
+                ->whereIn('form_section_id', $versionSectionIds)
+                ->whereIn('local_id', $linkedLocalIds->all())
+                ->get(['form_section_id', 'local_id'])
+                ->groupBy(fn ($question) => (int) $question->form_section_id)
+                ->map(fn ($questions) => $questions->pluck('local_id')->map(fn ($id) => trim((string) $id))->unique()->count());
+
+            foreach ($overlaps as $sectionId => $count) {
+                if ((int) $count > $bestOverlap) {
+                    $bestOverlap = (int) $count;
+                    $bestId = (int) $sectionId;
+                }
+            }
+
+            $required = max(1, (int) ceil($linkedLocalIds->count() / 2));
+            if ($bestId !== null && $bestOverlap >= $required) {
+                $tied = $overlaps->filter(fn ($count) => (int) $count === $bestOverlap);
+                if ($tied->count() > 1) {
+                    $title = mb_strtolower(trim((string) $linkedTitle));
+                    foreach ($tied->keys() as $sectionId) {
+                        $section = $versionSections->first(fn ($item) => (int) $item->id === (int) $sectionId);
+                        if ($title !== '' && $section && mb_strtolower(trim((string) $section->title)) === $title) {
+                            return (int) $sectionId;
+                        }
+                    }
+                }
+
+                return $bestId;
+            }
+        }
+
+        $title = mb_strtolower(trim((string) $linkedTitle));
+        if ($title === '') {
+            return null;
+        }
+
+        $titleMatch = $versionSections->first(
+            fn ($section) => mb_strtolower(trim((string) $section->title)) === $title
+        );
+
+        return $titleMatch ? (int) $titleMatch->id : null;
+    }
+
+    /**
+     * @param  array<string|int, array<int|string, array<string, mixed>>>  $empSectionScores
+     * @return array<string, array<int, array<string, mixed>>>
+     */
+    private function formatEmployeeSectionScores(array $empSectionScores, $sectionsById): array
+    {
+        $formatted = [];
+        foreach ($empSectionScores as $employeeKey => $sections) {
+            if (! is_array($sections)) {
+                continue;
+            }
+            $formatted[(string) $employeeKey] = $this->formatSectionScoreList($sections, $sectionsById);
+        }
+
+        return $formatted;
+    }
+
+    /**
+     * @param  array<int|string, array<string, mixed>>  $sections
+     * @return array<int, array<string, mixed>>
+     */
+    private function formatSectionScoreList(array $sections, $sectionsById): array
+    {
+        $out = [];
+        foreach ($sections as $sectionId => $data) {
+            $total = (float) ($data['total'] ?? 0);
+            if ($total <= 0) {
+                continue;
+            }
+            $earned = (float) ($data['earned'] ?? 0);
+            $section = $sectionsById->get($sectionId) ?? $sectionsById->get((int) $sectionId);
+            $out[(int) $sectionId] = [
+                'section_id' => (int) $sectionId,
+                'section_title' => $section?->title,
+                'percentage' => round(($earned / $total) * 100, 1),
+                'earned' => $earned,
+                'total' => $total,
+                'question_earned' => (int) ($data['question_earned'] ?? 0),
+                'question_total' => (int) ($data['question_total'] ?? 0),
+            ];
+        }
+
+        return $out;
+    }
+
+    private function formatSectionScoreLabel(float $percentage, float $earned, float $total): string
+    {
+        $percent = fmod($percentage, 1.0) === 0.0
+            ? (string) (int) $percentage
+            : number_format($percentage, 1, '.', '');
+
+        return $percent . '% | ' . $this->formatScoreCount($earned) . '/' . $this->formatScoreCount($total);
+    }
+
+    private function formatScoreCount(float $value): string
+    {
+        return fmod($value, 1.0) === 0.0
+            ? (string) (int) $value
+            : number_format($value, 1, '.', '');
     }
 
     public function post_assessment_results(Request $request): \Inertia\Response|StreamedResponse
@@ -2256,11 +2625,13 @@ class FormSubmissionAdminController extends Controller
                         }
 
                         if (!isset($empSectionScores[$secId])) {
-                            $empSectionScores[$secId] = ['weight' => $secWeight, 'earned' => 0, 'total' => 0];
+                            $empSectionScores[$secId] = ['weight' => $secWeight, 'earned' => 0, 'total' => 0, 'question_earned' => 0, 'question_total' => 0];
                         }
                         $empSectionScores[$secId]['total'] += $qWeight;
+                        $empSectionScores[$secId]['question_total'] += 1;
                         if ($isYes) {
                             $empSectionScores[$secId]['earned'] += $qWeight;
+                            $empSectionScores[$secId]['question_earned'] += 1;
                         }
                     }
                 }
@@ -2282,12 +2653,14 @@ class FormSubmissionAdminController extends Controller
                     $totalPoints += max(1, $numVal);
 
                     if (!isset($empSectionScores[$secId])) {
-                        $empSectionScores[$secId] = ['weight' => $secWeight, 'earned' => 0, 'total' => 0];
+                        $empSectionScores[$secId] = ['weight' => $secWeight, 'earned' => 0, 'total' => 0, 'question_earned' => 0, 'question_total' => 0];
                     }
                     if ($numVal > 0) {
                         $empSectionScores[$secId]['earned'] += $numVal;
+                        $empSectionScores[$secId]['question_earned'] += 1;
                     }
                     $empSectionScores[$secId]['total'] += max(1, $numVal);
+                    $empSectionScores[$secId]['question_total'] += 1;
                 }
             }
         }
@@ -2320,6 +2693,9 @@ class FormSubmissionAdminController extends Controller
             $pct = $totalPoints > 0 ? round(($earnedPoints / $totalPoints) * 100, 1) : null;
         }
         $submission->calculated_score = $pct;
+        $submission->section_scores_by_employee = [
+            (string) $employee->id => $this->formatSectionScoreList($empSectionScores, $sectionsById),
+        ];
 
         $submission->employee_scores = [[
             'id' => $employee->id,

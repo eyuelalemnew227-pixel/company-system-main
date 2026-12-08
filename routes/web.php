@@ -183,6 +183,8 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::middleware(['auth', 'permission:' . \App\Services\Forms\InspectorChecklistChampionAccess::evaluationResultsPermissionPipe()])->group(function () {
         Route::get('forms/evaluation-results', [\App\Http\Controllers\FormSubmissionAdminController::class, 'evaluation_results'])
             ->name('forms.evaluation-results');
+        Route::get('forms/evaluation-results/eligible-modules', [\App\Http\Controllers\FormSubmissionAdminController::class, 'evaluation_result_eligible_modules'])
+            ->name('forms.evaluation-results.eligible-modules');
         Route::put('forms/evaluation-results/override', [\App\Http\Controllers\FormSubmissionAdminController::class, 'update_evaluation_result_override'])
             ->name('forms.evaluation-results.override');
         Route::redirect('forms/post-assessment-results', '/forms/evaluation-results');

@@ -22,6 +22,9 @@ type ModuleRow = {
 	conducting_department: string | null;
 	trainer_employee: string | null;
 	targeted_department: string;
+	checklist: string | null;
+	section: string | null;
+	score_threshold_percent: number | null;
 };
 
 type PageProps = {
@@ -94,6 +97,9 @@ export default function RecurringModulesIndex({ modules }: PageProps) {
 									<TableHead className="font-bold text-white">Conducting Department</TableHead>
 									<TableHead className="font-bold text-white">Trainer</TableHead>
 									<TableHead className="font-bold text-white">Targeted Department</TableHead>
+									<TableHead className="font-bold text-white">Checklist</TableHead>
+									<TableHead className="font-bold text-white">Section</TableHead>
+									<TableHead className="font-bold text-white">Score Rule</TableHead>
 									<TableHead className="font-bold text-white">Actions</TableHead>
 								</TableRow>
 							</TableHeader>
@@ -110,6 +116,11 @@ export default function RecurringModulesIndex({ modules }: PageProps) {
 										<TableCell>{module.conducting_department || '—'}</TableCell>
 										<TableCell>{module.trainer_employee || '—'}</TableCell>
 										<TableCell>{module.targeted_department}</TableCell>
+										<TableCell>{module.checklist || '—'}</TableCell>
+										<TableCell>{module.section || '—'}</TableCell>
+										<TableCell>
+											{module.score_threshold_percent === null ? '—' : `Below ${module.score_threshold_percent}%`}
+										</TableCell>
 										<TableCell>
 											{can('training.recurring_modules.update') && (
 												<Link href={`/training/td-kpi/recurring-modules/${module.id}/edit`}>

@@ -36,6 +36,7 @@ export type TdKpiAssignmentRow = {
 	training_type_id: number | null;
 	assigned_training_content_id: number | null;
 	assessment_id: number | null;
+	content_from_evaluation: boolean;
 	content_locked: boolean;
 	attendance_locked: boolean;
 	proposed_date_change_pending: boolean;

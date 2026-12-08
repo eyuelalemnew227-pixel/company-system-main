@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { SearchableSelect } from '@/components/ui/searchable-select';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
@@ -21,6 +22,10 @@ import { useEffect, useMemo, useState } from 'react';
 
 type BulkField = 'is_training_held' | 'attendance';
 type BulkActualSource = '' | 'same' | 'different';
+
+function sortByName(options: TdKpiOption[]) {
+	return [...options].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+}
 
 function selectionKey(row: TdKpiAssignmentRow) {
 	if (row.override_id) return `override:${row.override_id}`;
@@ -49,9 +54,17 @@ type PageProps = {
 	};
 	trainingTypes: TdKpiOption[];
 	trainingModules: TdKpiOption[];
+	branches: TdKpiOption[];
+	departments: TdKpiOption[];
 	request?: {
 		search?: string;
+		branch_id?: string;
+		department_id?: string;
 		training_type_id?: string;
+		training_module_id?: string;
+		is_training_held?: string;
+		attendance?: string;
+		source?: string;
 	};
 };
 
@@ -118,6 +131,8 @@ export default function AssignmentsIndex({
 	rows,
 	trainingTypes = [],
 	trainingModules = [],
+	branches = [],
+	departments = [],
 	request,
 }: PageProps) {
 	const { flash, errors: pageErrors } = usePage<{
@@ -127,6 +142,13 @@ export default function AssignmentsIndex({
 	const { triggerPopup, PopupComponent } = usePopup();
 	const { can } = usePermission();
 	const [search, setSearch] = useState(request?.search ?? '');
+	const [branchId, setBranchId] = useState(request?.branch_id ?? 'all');
+	const [departmentId, setDepartmentId] = useState(request?.department_id ?? 'all');
+	const [trainingTypeId, setTrainingTypeId] = useState(request?.training_type_id ?? 'all');
+	const [trainingModuleId, setTrainingModuleId] = useState(request?.training_module_id ?? 'all');
+	const [heldFilter, setHeldFilter] = useState(request?.is_training_held ?? 'all');
+	const [attendanceFilter, setAttendanceFilter] = useState(request?.attendance ?? 'all');
+	const [sourceFilter, setSourceFilter] = useState(request?.source ?? 'all');
 	const [editRow, setEditRow] = useState<TdKpiAssignmentRow | null>(null);
 	const [changeOpen, setChangeOpen] = useState(false);
 	const [selectedMap, setSelectedMap] = useState<
@@ -139,14 +161,10 @@ export default function AssignmentsIndex({
 	const [bulkActualEnd, setBulkActualEnd] = useState('');
 	const [bulkProcessing, setBulkProcessing] = useState(false);
 
-	const sortedTypes = useMemo(
-		() => [...trainingTypes].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })),
-		[trainingTypes],
-	);
-	const sortedModules = useMemo(
-		() => [...trainingModules].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })),
-		[trainingModules],
-	);
+	const sortedBranches = useMemo(() => sortByName(branches), [branches]);
+	const sortedDepartments = useMemo(() => sortByName(departments), [departments]);
+	const sortedTypes = useMemo(() => sortByName(trainingTypes), [trainingTypes]);
+	const sortedModules = useMemo(() => sortByName(trainingModules), [trainingModules]);
 	const pageSelectionKeys = useMemo(
 		() => Array.from(new Set(rows.data.map((row) => selectionKey(row)))),
 		[rows.data],
@@ -173,6 +191,7 @@ export default function AssignmentsIndex({
 	const hasTrainingContent = Boolean(data.assigned_training_content_id);
 	const hasProposedDatetime = Boolean(data.proposed_training_start_at && data.proposed_training_end_at);
 	const contentLocked = Boolean(editRow?.content_locked);
+	const evaluationContentLocked = Boolean(editRow?.content_from_evaluation);
 	const attendanceLocked = Boolean(editRow?.attendance_locked);
 	const proposedLocked = Boolean(editRow?.proposed_training_start_at_input && editRow?.proposed_training_end_at_input);
 	const heldEnabled = hasTrainingContent && hasProposedDatetime && !contentLocked;
@@ -191,10 +210,28 @@ export default function AssignmentsIndex({
 		if (flash?.error) triggerPopup('Error', flash.error, 'error');
 	}, [flash, triggerPopup]);
 
+	function listParams(overrides: Record<string, string> = {}) {
+		const params: Record<string, string> = {
+			search,
+			branch_id: branchId,
+			department_id: departmentId,
+			training_type_id: trainingTypeId,
+			training_module_id: trainingModuleId,
+			is_training_held: heldFilter,
+			attendance: attendanceFilter,
+			source: sourceFilter,
+			...overrides,
+		};
+
+		return Object.fromEntries(Object.entries(params).filter(([, value]) => value && value !== 'all'));
+	}
+
+	function applyListFilters(overrides: Record<string, string> = {}) {
+		router.get('/training/td-kpi/assignments', listParams(overrides), { preserveState: true, replace: true });
+	}
+
 	function handleSearch() {
-		const params: Record<string, string> = {};
-		if (search) params.search = search;
-		router.get('/training/td-kpi/assignments', params, { preserveState: true, replace: true });
+		applyListFilters();
 	}
 
 	function toggleRowSelection(row: TdKpiAssignmentRow, checked: boolean) {
@@ -332,7 +369,7 @@ export default function AssignmentsIndex({
 	}
 
 	function onTrainingContentChange(value: string) {
-		if (contentLocked) return;
+		if (contentLocked || evaluationContentLocked) return;
 		const contentId = value === 'none' ? '' : value;
 		if (!contentId) {
 			setData({
@@ -408,6 +445,112 @@ export default function AssignmentsIndex({
 							Employees flagged for training from Evaluation Results or Training Requests. Set training
 							start/end times and training content, then mark held/attendance to generate assessments.
 						</p>
+						<div className="flex flex-wrap gap-2 pt-2">
+							<Select
+								value={sourceFilter}
+								onValueChange={(value) => {
+									setSourceFilter(value);
+									applyListFilters({ source: value });
+								}}
+							>
+								<SelectTrigger className="w-[180px]">
+									<SelectValue placeholder="Source" />
+								</SelectTrigger>
+								<SelectContent>
+									<SelectItem value="all">All sources</SelectItem>
+									<SelectItem value="evaluation_result">Evaluation results</SelectItem>
+									<SelectItem value="training_request">Training requests</SelectItem>
+								</SelectContent>
+							</Select>
+							<SearchableSelect
+								value={branchId}
+								onValueChange={(value) => {
+									setBranchId(value);
+									applyListFilters({ branch_id: value });
+								}}
+								placeholder="Branch"
+								searchPlaceholder="Search branches..."
+								emptyText="No branches found."
+								allowAll
+								allLabel="All branches"
+								className="w-[180px]"
+								options={sortedBranches}
+							/>
+							<SearchableSelect
+								value={departmentId}
+								onValueChange={(value) => {
+									setDepartmentId(value);
+									applyListFilters({ department_id: value });
+								}}
+								placeholder="Department"
+								searchPlaceholder="Search departments..."
+								emptyText="No departments found."
+								allowAll
+								allLabel="All departments"
+								className="w-[180px]"
+								options={sortedDepartments}
+							/>
+							<SearchableSelect
+								value={trainingTypeId}
+								onValueChange={(value) => {
+									setTrainingTypeId(value);
+									applyListFilters({ training_type_id: value });
+								}}
+								placeholder="Training type"
+								searchPlaceholder="Search training types..."
+								emptyText="No training types found."
+								allowAll
+								allLabel="All training types"
+								className="w-[180px]"
+								options={sortedTypes}
+							/>
+							<SearchableSelect
+								value={trainingModuleId}
+								onValueChange={(value) => {
+									setTrainingModuleId(value);
+									applyListFilters({ training_module_id: value });
+								}}
+								placeholder="Training module"
+								searchPlaceholder="Search modules..."
+								emptyText="No modules found."
+								allowAll
+								allLabel="All modules"
+								className="w-[200px]"
+								options={sortedModules}
+							/>
+							<Select
+								value={heldFilter}
+								onValueChange={(value) => {
+									setHeldFilter(value);
+									applyListFilters({ is_training_held: value });
+								}}
+							>
+								<SelectTrigger className="w-[160px]">
+									<SelectValue placeholder="Training held" />
+								</SelectTrigger>
+								<SelectContent>
+									<SelectItem value="all">Held: all</SelectItem>
+									<SelectItem value="yes">Held: yes</SelectItem>
+									<SelectItem value="no">Held: no</SelectItem>
+								</SelectContent>
+							</Select>
+							<Select
+								value={attendanceFilter}
+								onValueChange={(value) => {
+									setAttendanceFilter(value);
+									applyListFilters({ attendance: value });
+								}}
+							>
+								<SelectTrigger className="w-[170px]">
+									<SelectValue placeholder="Attendance" />
+								</SelectTrigger>
+								<SelectContent>
+									<SelectItem value="all">Attendance: all</SelectItem>
+									<SelectItem value="yes">Attendance: yes</SelectItem>
+									<SelectItem value="no">Attendance: no</SelectItem>
+								</SelectContent>
+							</Select>
+						</div>
 					</CardHeader>
 					<hr />
 					<CardContent>
@@ -567,6 +710,9 @@ export default function AssignmentsIndex({
 											<TableCell>
 												<div className="font-medium">{row.employee_name || '—'}</div>
 												<div className="text-xs text-muted-foreground">{row.employee_code}</div>
+												<div className="text-xs text-muted-foreground">
+													{row.source === 'evaluation_result' ? 'From evaluation results' : 'Training request'}
+												</div>
 											</TableCell>
 											<TableCell>{row.branch || '—'}</TableCell>
 											<TableCell>{row.department || '—'}</TableCell>
@@ -674,7 +820,7 @@ export default function AssignmentsIndex({
 							<Select
 								value={data.assigned_training_content_id || 'none'}
 								onValueChange={onTrainingContentChange}
-								disabled={contentLocked}
+								disabled={contentLocked || evaluationContentLocked}
 							>
 								<SelectTrigger>
 									<SelectValue placeholder="Select training module" />
@@ -688,7 +834,13 @@ export default function AssignmentsIndex({
 									))}
 								</SelectContent>
 							</Select>
-							{contentLocked && (
+							{evaluationContentLocked && (
+								<p className="mt-1 text-xs text-muted-foreground">
+									This module was assigned from Evaluation Results. Proposed times, training held, and
+									attendance update together for the other modules assigned to this employee from the same result. Each module still gets its own assessment.
+								</p>
+							)}
+							{contentLocked && !evaluationContentLocked && (
 								<p className="mt-1 text-xs text-muted-foreground">
 									Training content is locked after training is held and attendance is Yes.
 								</p>
