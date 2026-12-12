@@ -768,7 +768,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
     });
 
     // Training Management System
-    Route::prefix('training')->name('training.')->middleware(['permission:training.online.view|training.agendas.view|training.agendas.create|training.master_schedule.view|training.master_schedule.create|training.evaluations.manage|training.settings.manage|training.td_kpi.questions.view|training.td_kpi.questions.create|training.td_kpi.questions.update|training.td_kpi.questions.delete|training.td_kpi.assignments.view|training.td_kpi.assignments.create|training.td_kpi.assignments.edit|training.td_kpi.assignments.delete|training.td_kpi.training_types.view|training.td_kpi.training_types.create|training.td_kpi.training_types.update|training.td_kpi.training_types.delete|training.recurring_modules.view|training.recurring_modules.create|training.recurring_modules.update|training.recurring_modules.delete|training.td_kpi.assessments.view|training.td_kpi.assessments.create|training.td_kpi.assessments.update|training.td_kpi.assessments.delete|training.requests.view|training.requests.create|training.td_kpi.proposed_date_requests.review'])->group(function () {
+    Route::prefix('training')->name('training.')->middleware(['permission:training.online.view|training.agendas.view|training.agendas.create|training.master_schedule.view|training.master_schedule.create|training.evaluations.manage|training.settings.manage|training.td_kpi.questions.view|training.td_kpi.questions.create|training.td_kpi.questions.update|training.td_kpi.questions.delete|training.td_kpi.assignments.view|training.td_kpi.assignments.view_own|training.td_kpi.assignments.create|training.td_kpi.assignments.edit|training.td_kpi.assignments.delete|training.td_kpi.training_types.view|training.td_kpi.training_types.create|training.td_kpi.training_types.update|training.td_kpi.training_types.delete|training.recurring_modules.view|training.recurring_modules.create|training.recurring_modules.update|training.recurring_modules.delete|training.td_kpi.assessments.view|training.td_kpi.assessments.create|training.td_kpi.assessments.update|training.td_kpi.assessments.delete|training.requests.view|training.requests.create|training.td_kpi.proposed_date_requests.review'])->group(function () {
         Route::get('/dashboard', [\App\Http\Controllers\Training\TrainingDashboardController::class, 'index'])->name('dashboard');
 
         // Courses & Lessons
@@ -895,7 +895,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
                 ->name('questions.destroy');
 
             Route::get('assignments', [\App\Http\Controllers\Training\TdKpiAssignmentController::class, 'index'])
-                ->middleware('permission:training.td_kpi.assignments.view')
+                ->middleware('permission:training.td_kpi.assignments.view|training.td_kpi.assignments.view_own')
                 ->name('assignments.index');
             Route::put('assignments/upsert', [\App\Http\Controllers\Training\TdKpiAssignmentController::class, 'upsert'])
                 ->middleware('permission:training.td_kpi.assignments.edit')
@@ -917,10 +917,10 @@ Route::middleware(['auth', 'verified'])->group(function () {
                 ->middleware('permission:training.td_kpi.proposed_date_requests.review')
                 ->name('proposed-date-requests.reject');
             Route::get('assignments/{assignment}/take', [\App\Http\Controllers\Training\TdKpiAssignmentController::class, 'take'])
-                ->middleware('permission:training.td_kpi.assignments.view')
+                ->middleware('permission:training.td_kpi.assignments.view|training.td_kpi.assignments.view_own')
                 ->name('assignments.take');
             Route::post('assignments/{assignment}/submit', [\App\Http\Controllers\Training\TdKpiAssignmentController::class, 'submit'])
-                ->middleware('permission:training.td_kpi.assignments.view')
+                ->middleware('permission:training.td_kpi.assignments.view|training.td_kpi.assignments.view_own')
                 ->name('assignments.submit');
 
             Route::get('training-types', [\App\Http\Controllers\Training\TrainingTypeController::class, 'index'])

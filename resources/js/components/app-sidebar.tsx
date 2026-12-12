@@ -322,7 +322,7 @@ const baseSections: NavSection[] = [
             title: 'Assignments',
             href: '/training/td-kpi/assignments',
             icon: ListChecks,
-            permission: 'training.td_kpi.assignments.view',
+            permission: 'training.td_kpi.assignments.view|training.td_kpi.assignments.view_own',
           },
           {
             title: 'Date Change Requests',

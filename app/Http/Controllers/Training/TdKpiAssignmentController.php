@@ -7,6 +7,7 @@ use App\Models\Branch;
 use App\Models\Department;
 use App\Models\FiscalMonth;
 use App\Models\FiscalYear;
+use App\Models\User;
 use App\Models\Training\EvaluationResultOverride;
 use App\Models\Training\ProposedDatetimeChangeRequest;
 use App\Models\Training\RecurringTrainingModule;
@@ -31,6 +32,7 @@ class TdKpiAssignmentController extends Controller
     public function index(Request $request): Response
     {
         $overrideQuery = EvaluationResultOverride::query()->where('next_action', 'training');
+        $this->applyOwnAssignmentScope($overrideQuery, $request);
         $this->applyTraineeFilters($overrideQuery, $request);
         if ($trainingTypeId = $request->input('training_type_id')) {
             $overrideQuery->where('training_type_id', $trainingTypeId);
@@ -38,6 +40,7 @@ class TdKpiAssignmentController extends Controller
         $this->applyAssignmentListFilters($overrideQuery, $request, 'evaluation_result');
 
         $requestQuery = TrainingRequest::query();
+        $this->applyOwnAssignmentScope($requestQuery, $request);
         $this->applyTraineeFilters($requestQuery, $request);
         if ($trainingTypeId) {
             $requestQuery->where('training_type_id', $trainingTypeId);
@@ -276,6 +279,9 @@ class TdKpiAssignmentController extends Controller
             : null;
 
         $contentId = $validated['assigned_training_content_id'] ?? null;
+        if (! $contentId && $trainingRequest?->recurring_module_id) {
+            $contentId = $trainingRequest->recurring_module_id;
+        }
         $isHeld = $request->boolean('is_training_held');
         $attendance = $request->boolean('attendance');
         $proposedStart = $validated['proposed_training_start_at'];
@@ -579,8 +585,9 @@ class TdKpiAssignmentController extends Controller
         return Redirect::back()->with('message', $message);
     }
 
-    public function take(TdKpiAssignment $assignment): Response
+    public function take(Request $request, TdKpiAssignment $assignment): Response
     {
+        $this->authorizeOwnAssignment($request, $assignment);
         abort_unless($assignment->assessment_id, 404);
 
         $assignment->load([
@@ -657,6 +664,7 @@ class TdKpiAssignmentController extends Controller
 
     public function submit(Request $request, TdKpiAssignment $assignment): RedirectResponse
     {
+        $this->authorizeOwnAssignment($request, $assignment);
         abort_unless($assignment->assessment_id, 404);
 
         if ($assignment->isSubmitted()) {
@@ -1129,7 +1137,9 @@ class TdKpiAssignmentController extends Controller
             fn (TdKpiAssignment $assignment) => $assignment->proposed_training_start_at !== null
         ) ?? $first;
 
-        $contentId = $groupFirst?->assigned_training_content_id ?? $first?->assigned_training_content_id;
+        $contentId = $groupFirst?->assigned_training_content_id
+            ?? $first?->assigned_training_content_id
+            ?? $trainingRequest?->recurring_module_id;
         $proposedStart = $groupFirst?->proposed_training_start_at ?? $first?->proposed_training_start_at;
         $proposedEnd = $groupFirst?->proposed_training_end_at ?? $first?->proposed_training_end_at;
         $trainingTypeId = $groupFirst?->training_type_id
@@ -1489,6 +1499,97 @@ class TdKpiAssignmentController extends Controller
         return [$today, $currentFiscalYear, $currentFiscalMonth];
     }
 
+    private function restrictsToOwnAssignments(?User $user): bool
+    {
+        return $user
+            && ! $user->can('training.td_kpi.assignments.view')
+            && $user->can('training.td_kpi.assignments.view_own');
+    }
+
+    private function applyOwnAssignmentScope($query, Request $request): void
+    {
+        $user = $request->user();
+        if (! $this->restrictsToOwnAssignments($user)) {
+            return;
+        }
+
+        $employeeId = $user->employee_id;
+        if ($employeeId) {
+            $query->where('employee_id', $employeeId);
+
+            return;
+        }
+
+        $userName = mb_strtolower(preg_replace('/\s+/', ' ', trim((string) $user->name)) ?? '');
+        if ($userName === '') {
+            $query->whereRaw('1 = 0');
+
+            return;
+        }
+
+        $query->whereHas('employee', function ($employee) use ($userName) {
+            $employee->whereRaw(
+                "LOWER(TRIM(CONCAT(COALESCE(first_name, ''), ' ', COALESCE(last_name, '')))) = ?",
+                [$userName]
+            );
+        });
+    }
+
+    private function authorizeOwnAssignment(Request $request, TdKpiAssignment $assignment): void
+    {
+        $user = $request->user();
+        if (! $this->restrictsToOwnAssignments($user)) {
+            return;
+        }
+
+        abort_unless($this->assignmentBelongsToUser($assignment, $user), 403);
+    }
+
+    private function assignmentBelongsToUser(TdKpiAssignment $assignment, User $user): bool
+    {
+        $assignment->loadMissing([
+            'employee:id,first_name,last_name',
+            'evaluationResultOverride:id,employee_id',
+            'evaluationResultOverride.employee:id,first_name,last_name',
+            'trainingRequest:id,employee_id',
+            'trainingRequest.employee:id,first_name,last_name',
+        ]);
+
+        $ownerIds = array_filter([
+            $assignment->employee_id,
+            $assignment->evaluationResultOverride?->employee_id,
+            $assignment->trainingRequest?->employee_id,
+        ]);
+
+        if ($user->employee_id && in_array((int) $user->employee_id, array_map('intval', $ownerIds), true)) {
+            return true;
+        }
+
+        if ($user->employee_id) {
+            return false;
+        }
+
+        $userName = mb_strtolower(preg_replace('/\s+/', ' ', trim((string) $user->name)) ?? '');
+        if ($userName === '') {
+            return false;
+        }
+
+        $names = [
+            trim(($assignment->employee?->first_name ?? '') . ' ' . ($assignment->employee?->last_name ?? '')),
+            trim(($assignment->evaluationResultOverride?->employee?->first_name ?? '') . ' ' . ($assignment->evaluationResultOverride?->employee?->last_name ?? '')),
+            trim(($assignment->trainingRequest?->employee?->first_name ?? '') . ' ' . ($assignment->trainingRequest?->employee?->last_name ?? '')),
+        ];
+
+        foreach ($names as $name) {
+            $normalized = mb_strtolower(preg_replace('/\s+/', ' ', $name) ?? '');
+            if ($normalized !== '' && $normalized === $userName) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private function applyTraineeFilters($query, Request $request): void
     {
         if ($search = $request->input('search')) {
@@ -1655,6 +1756,13 @@ class TdKpiAssignmentController extends Controller
                 || $this->datetimesDiffer($trainingRequest->requester_actual_end_at, $coordinatorActualEnd)
             );
 
+        $contentId = $assignment?->assigned_training_content_id;
+        $contentName = $assignment?->assignedTrainingContent?->training_name;
+        if (! $contentId && $trainingRequest->recurring_module_id) {
+            $contentId = $trainingRequest->recurring_module_id;
+            $contentName = $trainingRequest->recurringModule?->training_name;
+        }
+
         return $this->mapAssignmentDisplay([
             'source' => 'training_request',
             'override_id' => null,
@@ -1667,7 +1775,7 @@ class TdKpiAssignmentController extends Controller
             'branch' => $employee?->branch?->name,
             'department' => $employee?->department?->name,
             'training_type' => $trainingRequest->trainingType?->name ?? $assignment?->trainingType?->name,
-            'assigned_training_content' => $assignment?->assignedTrainingContent?->training_name,
+            'assigned_training_content' => $contentName,
             'proposed_training_start_at' => $this->formatDateTime($assignment?->proposed_training_start_at),
             'proposed_training_start_at_input' => $this->toDateTimeLocal($assignment?->proposed_training_start_at),
             'proposed_training_end_at' => $this->formatDateTime($assignment?->proposed_training_end_at),
@@ -1686,7 +1794,7 @@ class TdKpiAssignmentController extends Controller
             'fiscal_year_name' => $assignment?->fiscalYear?->name,
             'fiscal_month_name' => $assignment?->fiscalMonth?->name,
             'training_type_id' => $assignment?->training_type_id ?? $trainingRequest->training_type_id,
-            'assigned_training_content_id' => $assignment?->assigned_training_content_id,
+            'assigned_training_content_id' => $contentId,
             'assessment_id' => $assignment?->assessment_id,
             'content_from_evaluation' => false,
             'content_locked' => $contentLocked,

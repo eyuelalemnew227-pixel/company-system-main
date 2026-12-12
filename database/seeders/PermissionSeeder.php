@@ -310,6 +310,7 @@ class PermissionSeeder extends Seeder
         Permission::firstOrCreate(['name' => 'training.td_kpi.questions.update']);
         Permission::firstOrCreate(['name' => 'training.td_kpi.questions.delete']);
         Permission::firstOrCreate(['name' => 'training.td_kpi.assignments.view']);
+        Permission::firstOrCreate(['name' => 'training.td_kpi.assignments.view_own']);
         Permission::firstOrCreate(['name' => 'training.td_kpi.assignments.create']);
         Permission::firstOrCreate(['name' => 'training.td_kpi.assignments.edit']);
         Permission::firstOrCreate(['name' => 'training.td_kpi.assignments.delete']);
