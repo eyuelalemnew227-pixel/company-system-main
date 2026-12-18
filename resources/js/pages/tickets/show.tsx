@@ -85,9 +85,9 @@ type Ticket = {
   department_id: number;
   department?: { name: string };
   mainCategory?: { name: string };
-  subCategory?: { name: string };
+  subCategory?: { name: string; is_hiring_request?: boolean };
   main_category?: { name: string };
-  sub_category?: { name: string };
+  sub_category?: { name: string; is_hiring_request?: boolean };
   asset?: { id?: number; name: string; bar_code?: string | null; article_code?: string | null } | null;
   created_at: string;
   assigned_at?: string | null;
@@ -113,6 +113,16 @@ type Ticket = {
   activity_logs: Activity[];
   status_history: StatusHistory[];
   preferred_deadline?: string | null;
+  experience?: string | null;
+  hiring_actions?: {
+    id: number;
+    action_taken: string;
+    other_detail?: string | null;
+    remark?: string | null;
+    expected_date?: string | null;
+    created_at: string;
+    user?: { id: number; name: string } | null;
+  }[];
   deadline?: string | null;
   ratings: { stars: number; comment?: string | null }[];
   product_requests?: {
@@ -172,6 +182,7 @@ type PageProps = {
     hasManagerPower: boolean;
     canRequestSparePart: boolean;
     canManageTelegram?: boolean;
+    canRecordHiringAction?: boolean;
   };
   flash: { message: string | null; just_created?: boolean | null };
 };
@@ -188,6 +199,25 @@ export default function TicketShow() {
       (log) => log.action !== 'chat_comment' && log.action !== 'commented'
     );
   }, [ticket.activity_logs]);
+
+  const isHiringRequest = Boolean(
+    ticket.sub_category?.is_hiring_request ?? ticket.subCategory?.is_hiring_request
+  );
+
+  const { data: hiringActionData, setData: setHiringActionData, post: postHiringAction, processing: savingHiringAction, errors: hiringActionErrors, reset: resetHiringAction } = useForm({
+    action_taken: '',
+    other_detail: '',
+    remark: '',
+    expected_date: '',
+  });
+
+  const submitHiringAction = (e: React.FormEvent) => {
+    e.preventDefault();
+    postHiringAction(route('tickets.hiring-actions.store', ticket.id), {
+      preserveScroll: true,
+      onSuccess: () => resetHiringAction(),
+    });
+  };
 
   const isTelegramRequest = React.useMemo(() => {
     const sub = (ticket.sub_category?.name ?? ticket.subCategory?.name ?? '').toLowerCase();
@@ -485,6 +515,19 @@ export default function TicketShow() {
           </CardContent>
         </Card>
 
+        {isHiringRequest ? (
+          <HiringTicketView
+            ticket={ticket}
+            currentAssignment={currentAssignment}
+            activityLogs={activityLogs}
+            canRecord={Boolean(abilities.canRecordHiringAction)}
+            actionData={hiringActionData}
+            setActionData={(key, value) => setHiringActionData(key, value)}
+            onSubmit={submitHiringAction}
+            processing={savingHiringAction}
+            errors={hiringActionErrors}
+          />
+        ) : (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
           {/* Primary Management Info */}
           <div className="lg:col-span-2 space-y-6">
@@ -515,10 +558,17 @@ export default function TicketShow() {
                   <span className="text-sm font-medium">Category:</span>
                   <span className="text-sm">{ticket.main_category?.name ?? ticket.mainCategory?.name ?? '—'}</span>
                 </div>
+                {isHiringRequest && (
+                  <div className="flex items-center gap-2">
+                    <Tag className="h-4 w-4 text-muted-foreground" />
+                    <span className="text-sm font-medium">Position:</span>
+                    <span className="text-sm">{ticket.title || '—'}</span>
+                  </div>
+                )}
                 {(ticket.main_category?.name ?? ticket.mainCategory?.name) !== 'Purchase Request' && (
                   <div className="flex items-center gap-2">
                     <Tag className="h-4 w-4 text-muted-foreground" />
-                    <span className="text-sm font-medium">Sub Category:</span>
+                    <span className="text-sm font-medium">{isHiringRequest ? 'Reason for request:' : 'Sub Category:'}</span>
                     <span className="text-sm">{ticket.sub_category?.name ?? ticket.subCategory?.name ?? '—'}</span>
                   </div>
                 )}
@@ -538,7 +588,7 @@ export default function TicketShow() {
                   <div className="flex items-center justify-between">
                     <span className="text-sm text-muted-foreground flex items-center gap-1">
                       <User className="h-4 w-4" />
-                      Requested For Branch
+                      {isHiringRequest ? 'Branch / Head Office' : 'Requested For Branch'}
                     </span>
                     <span className="text-sm font-semibold text-primary">{ticket.beneficiary_branch?.name ?? ticket.beneficiaryBranch?.name ?? '—'}</span>
                   </div>
@@ -554,11 +604,17 @@ export default function TicketShow() {
                 </div>
 
                 <div className="flex flex-col gap-3 border-t pt-3">
+                  {isHiringRequest && (
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs text-muted-foreground">Experience</span>
+                      <span className="text-sm font-medium">{ticket.experience || '—'}</span>
+                    </div>
+                  )}
                   {ticket.preferred_deadline && (
                     <div className="flex items-center justify-between">
                       <span className="text-xs text-muted-foreground flex items-center gap-1">
                         <Calendar className="h-3.5 w-3.5" />
-                        Preferred Deadline
+                        {isHiringRequest ? 'Preferred start date' : 'Preferred Deadline'}
                       </span>
                       <span className="text-sm font-medium text-blue-600">
                         {new Date(ticket.preferred_deadline).toLocaleDateString()}
@@ -600,15 +656,17 @@ export default function TicketShow() {
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between border-t pt-3">
-                  <span className="text-sm text-muted-foreground flex items-center gap-1">
-                    <AlertCircle className="h-4 w-4" />
-                    Severity
-                  </span>
-                  <span className={`text-sm font-semibold ${getSeverityClass(ticket.severity)}`}>
-                    {ticket.severity}
-                  </span>
-                </div>
+                {!isHiringRequest && (
+                  <div className="flex items-center justify-between border-t pt-3">
+                    <span className="text-sm text-muted-foreground flex items-center gap-1">
+                      <AlertCircle className="h-4 w-4" />
+                      Severity
+                    </span>
+                    <span className={`text-sm font-semibold ${getSeverityClass(ticket.severity)}`}>
+                      {ticket.severity}
+                    </span>
+                  </div>
+                )}
                 {['127', '13706'].includes(String(ticket.department_id)) && (ticket.asset || abilities.canUpdateAsset) && (
                   <div className="flex flex-col gap-2 border-t pt-3">
                     <span className="text-sm text-muted-foreground flex items-center gap-1 mb-1">
@@ -1249,6 +1307,7 @@ export default function TicketShow() {
             )}
           </div>
         </div>
+        )}
       </div>
 
       {/* Rejection Reason Modal */}
@@ -1469,6 +1528,243 @@ export default function TicketShow() {
         </DialogContent>
       </Dialog>
     </AppLayout>
+  );
+}
+
+const HIRING_ACTION_OPTIONS = [
+  'Agency contacted',
+  'Posted on LinkedIn',
+  'Posted on Afriwork',
+  'Posted on Ethiojobs',
+  'Other',
+];
+
+function HiringTicketView({
+  ticket,
+  currentAssignment,
+  activityLogs,
+  canRecord,
+  actionData,
+  setActionData,
+  onSubmit,
+  processing,
+  errors,
+}: {
+  ticket: Ticket;
+  currentAssignment?: { assignee?: { id: number; name: string; email?: string } } | null;
+  activityLogs: Activity[];
+  canRecord: boolean;
+  actionData: { action_taken: string; other_detail: string; remark: string; expected_date: string };
+  setActionData: (key: 'action_taken' | 'other_detail' | 'remark' | 'expected_date', value: string) => void;
+  onSubmit: (e: React.FormEvent) => void;
+  processing: boolean;
+  errors: Record<string, string | undefined>;
+}) {
+  const overviewItems: { label: string; value: React.ReactNode }[] = [
+    { label: 'Branch', value: ticket.beneficiary_branch?.name ?? ticket.beneficiaryBranch?.name ?? '—' },
+    { label: 'Position', value: ticket.title || '—' },
+    { label: 'Experience', value: ticket.experience || '—' },
+    {
+      label: 'Preferred Start Date',
+      value: ticket.preferred_deadline ? new Date(ticket.preferred_deadline).toLocaleDateString() : '—',
+    },
+    { label: 'Category', value: ticket.main_category?.name ?? ticket.mainCategory?.name ?? '—' },
+    { label: 'Status', value: <StatusBadge status={ticket.status} /> },
+  ];
+
+  const actions = ticket.hiring_actions ?? [];
+
+  return (
+    <div className="grid grid-cols-1 items-start gap-3 lg:grid-cols-5">
+      <Card className="border shadow-sm lg:col-span-3">
+        <CardHeader className="border-b px-4 py-2.5">
+          <CardTitle className="flex items-center gap-2 text-sm font-bold">
+            <Clock className="h-4 w-4 text-primary" />
+            Overview
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="px-4 py-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2">
+            {overviewItems.map((item) => (
+              <div key={item.label} className="flex items-center gap-2 border-b border-slate-100 py-2 pr-4 last:border-b-0 sm:[&:nth-last-child(-n+2)]:border-b-0">
+                <Tag className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                <span className="w-36 shrink-0 text-xs text-muted-foreground">{item.label}</span>
+                <div className="min-w-0 text-sm font-medium text-foreground">{item.value}</div>
+              </div>
+            ))}
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card className="border shadow-sm lg:col-span-2">
+        <CardHeader className="border-b bg-primary/5 px-4 py-2.5">
+          <CardTitle className="flex items-center gap-2 text-sm font-bold">
+            <User className="h-4 w-4 text-primary" />
+            Stakeholders
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3 px-4 py-3">
+          <div>
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Requestor</p>
+            <p className="text-sm font-semibold leading-tight">{ticket.requestor_full_name ?? 'Unknown User'}</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {ticket.requestor_department?.name ?? 'No Department'}
+              {' · '}
+              {ticket.requestor_branch?.name ?? 'No Branch'}
+              {' · '}
+              {ticket.requestor_phone ?? 'No contact info'}
+            </p>
+          </div>
+          <Separator />
+          <div>
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Current Assignee</p>
+            {currentAssignment?.assignee ? (
+              <p className="flex items-center gap-2 text-sm font-semibold">
+                <span className="h-2 w-2 rounded-full bg-green-500"></span>
+                {currentAssignment.assignee.name}
+              </p>
+            ) : (
+              <p className="text-sm font-medium italic text-orange-600">Unassigned</p>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card className="border shadow-sm lg:col-span-3">
+        <CardHeader className="border-b px-4 py-2.5">
+          <CardTitle className="text-sm font-bold">Actions</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3 px-4 py-3">
+          {canRecord && (
+            <form onSubmit={onSubmit} className="space-y-2">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <Label className="text-xs">Actions Taken</Label>
+                  <Select value={actionData.action_taken} onValueChange={(value) => setActionData('action_taken', value)}>
+                    <SelectTrigger className="h-9">
+                      <SelectValue placeholder="Select an action" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {HIRING_ACTION_OPTIONS.map((option) => (
+                        <SelectItem key={option} value={option}>
+                          {option}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  {errors.action_taken && <p className="text-xs text-red-600">{errors.action_taken}</p>}
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">Expected Date</Label>
+                  <Input
+                    type="date"
+                    className="h-9"
+                    value={actionData.expected_date}
+                    onChange={(e) => setActionData('expected_date', e.target.value)}
+                  />
+                  {errors.expected_date && <p className="text-xs text-red-600">{errors.expected_date}</p>}
+                </div>
+              </div>
+
+              {actionData.action_taken === 'Other' && (
+                <div className="space-y-1">
+                  <Label className="text-xs">Specify</Label>
+                  <Input
+                    className="h-9"
+                    value={actionData.other_detail}
+                    onChange={(e) => setActionData('other_detail', e.target.value)}
+                    placeholder="Describe the other action"
+                  />
+                  {errors.other_detail && <p className="text-xs text-red-600">{errors.other_detail}</p>}
+                </div>
+              )}
+
+              <div className="space-y-1">
+                <Label className="text-xs">Remark</Label>
+                <Textarea
+                  rows={2}
+                  value={actionData.remark}
+                  onChange={(e) => setActionData('remark', e.target.value)}
+                  placeholder="Add a remark"
+                />
+                {errors.remark && <p className="text-xs text-red-600">{errors.remark}</p>}
+              </div>
+
+              <Button type="submit" size="sm" disabled={processing}>
+                Save action
+              </Button>
+            </form>
+          )}
+
+          <div className="divide-y rounded-md border">
+            {actions.length === 0 ? (
+              <p className="px-3 py-2 text-sm italic text-muted-foreground">No actions recorded yet.</p>
+            ) : (
+              actions.map((entry) => (
+                <div key={entry.id} className="px-3 py-2">
+                  <div className="flex items-baseline justify-between gap-3">
+                    <p className="text-sm font-semibold">
+                      {entry.action_taken === 'Other' && entry.other_detail
+                        ? `Other: ${entry.other_detail}`
+                        : entry.action_taken}
+                    </p>
+                    <p className="shrink-0 text-[11px] text-muted-foreground">
+                      {new Date(entry.created_at).toLocaleString()}
+                      {entry.user?.name ? ` · ${entry.user.name}` : ''}
+                    </p>
+                  </div>
+                  {entry.remark && (
+                    <p className="mt-0.5 whitespace-pre-wrap text-sm text-foreground">{entry.remark}</p>
+                  )}
+                  {entry.expected_date && (
+                    <p className="text-[11px] text-muted-foreground">
+                      Expected {new Date(entry.expected_date).toLocaleDateString()}
+                    </p>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card className="border shadow-sm lg:col-span-2">
+        <CardHeader className="border-b px-4 py-2.5">
+          <CardTitle className="flex items-center gap-2 text-sm font-bold">
+            <History className="h-4 w-4 text-primary" />
+            Activity History
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="max-h-[28rem] overflow-y-auto px-4 py-3">
+          <div className="relative space-y-2 before:absolute before:inset-y-0 before:left-[11px] before:w-px before:bg-muted">
+            {activityLogs.length > 0 ? (
+              activityLogs.map((log) => (
+                <div key={log.id} className="relative pl-8">
+                  <div className="absolute left-0 top-1 flex h-6 w-6 items-center justify-center rounded-full border bg-background [&_svg]:h-3 [&_svg]:w-3">
+                    {getActionIcon(log.action)}
+                  </div>
+                  <div className="rounded-md border bg-card px-2.5 py-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold capitalize">{log.action.replace('_', ' ')}</span>
+                      <span className="text-[11px] text-muted-foreground">{new Date(log.created_at).toLocaleString()}</span>
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      {log.user?.name ?? 'System'}
+                      {log.old_status && log.new_status ? ` · ${log.old_status} → ${log.new_status}` : ''}
+                    </p>
+                    {log.reason && (
+                      <p className="mt-1 text-xs italic text-muted-foreground">"{log.reason}"</p>
+                    )}
+                  </div>
+                </div>
+              ))
+            ) : (
+              <p className="py-2 text-center text-sm italic text-muted-foreground">No activity recorded yet.</p>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+    </div>
   );
 }
 

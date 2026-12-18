@@ -596,6 +596,9 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::post('tickets', [\App\Http\Controllers\TicketController::class, 'store'])
         ->name('tickets.store')
         ->middleware('permission:ticket.create|ticket.view.own|ticket.view.department|ticket.view.all');
+    Route::post('tickets/{ticket}/hiring-actions', [\App\Http\Controllers\TicketController::class, 'storeHiringAction'])
+        ->name('tickets.hiring-actions.store')
+        ->middleware('permission:ticket.view.all|ticket.view.department|ticket.view.own|ticket.close|ticket.approve|ticket.reject|ticket.assign|ticket.status.update|ticket.done|ticket.escalate|ticket.pending|ticket.view.logs');
     Route::get('tickets/{ticket}', [\App\Http\Controllers\TicketController::class, 'show'])
         ->name('tickets.show')
         ->middleware('permission:ticket.view.all|ticket.view.department|ticket.view.own|ticket.close|ticket.approve|ticket.reject|ticket.assign|ticket.status.update|ticket.done|ticket.escalate|ticket.pending|ticket.rate|ticket.delete|ticket.view.logs');

@@ -16,6 +16,13 @@ class Ticket extends Model
     use HasFactory;
     use SoftDeletes;
 
+    public const HIRING_EXPERIENCE_OPTIONS = [
+        '0-1 years (Entry Level)',
+        '2-4 years (Mid Level)',
+        '5-7 years (Senior)',
+        '8+ years (Expert)',
+    ];
+
     protected $fillable = [
         'user_id',
         'department_id',
@@ -27,6 +34,7 @@ class Ticket extends Model
         'severity',
         'priority',
         'preferred_deadline',
+        'experience',
         'requestor_full_name',
         'requestor_branch_id',
         'requestor_department_id',
@@ -145,6 +153,11 @@ class Ticket extends Model
     public function productRequests(): HasMany
     {
         return $this->hasMany(TicketProductRequest::class);
+    }
+
+    public function hiringActions(): HasMany
+    {
+        return $this->hasMany(TicketHiringAction::class)->latest();
     }
 
     public function telegramGroup(): \Illuminate\Database\Eloquent\Relations\HasOne

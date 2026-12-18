@@ -17,6 +17,7 @@ import { cn } from '@/lib/utils';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
+import { SearchableSelect } from '@/components/ui/searchable-select';
 
 type Option = {
   id: number;
@@ -27,6 +28,7 @@ type Option = {
   ticket_main_category_id?: number;
   ticket_sub_category_id?: number;
   child_category_id?: number;
+  is_hiring_request?: boolean;
 };
 
 type Product = {
@@ -90,6 +92,8 @@ type PageProps = {
   // Fiscal Year/Month selection (Purchase Request only)
   fiscalYears?: FiscalYearOption[];
   fiscalMonths?: FiscalMonthOption[];
+  positions?: { id: number; name: string }[];
+  hiringExperienceOptions?: string[];
 };
 
 const breadcrumbs: BreadcrumbItem[] = [
@@ -97,7 +101,7 @@ const breadcrumbs: BreadcrumbItem[] = [
   { title: 'Create', href: '/tickets/create' },
 ];
 
-export default function TicketCreate({ departments, mainCategories, subCategories, assets, severities, products, purchaseRequestCatId, purchaseDeptId, flash, isSparePartRequest, parentTicketId, sparePartCategories, spareParts, branches = [], allDepartments = [], fiscalYears = [], fiscalMonths = [] }: PageProps) {
+export default function TicketCreate({ departments, mainCategories, subCategories, assets, severities, products, purchaseRequestCatId, purchaseDeptId, flash, isSparePartRequest, parentTicketId, sparePartCategories, spareParts, branches = [], allDepartments = [], fiscalYears = [], fiscalMonths = [], positions = [], hiringExperienceOptions = [] }: PageProps) {
   const PURCHASE_REQUEST_CAT_ID = 26;
   const SPARE_PART_PURCHASE_REQUEST_CAT_ID = 27;
 
@@ -117,6 +121,8 @@ export default function TicketCreate({ departments, mainCategories, subCategorie
     beneficiary_department_id: '',
     fiscal_year_id: '',
     fiscal_month_id: '',
+    position_id: '',
+    experience: '',
   });
 
   const isSparePartMode = useMemo(() =>
@@ -130,6 +136,11 @@ export default function TicketCreate({ departments, mainCategories, subCategorie
   );
 
   const isAnyPurchaseMode = isPurchaseMode || isSparePartMode;
+
+  const isHiringMode = useMemo(() => {
+    const selectedSub = subCategories.find((s) => String(s.id) === String(data.ticket_sub_category_id));
+    return Boolean(selectedSub?.is_hiring_request);
+  }, [data.ticket_sub_category_id, subCategories]);
 
   const isTelegramMode = useMemo(() => {
     const selectedSub = subCategories.find((s) => String(s.id) === String(data.ticket_sub_category_id));
@@ -206,8 +217,10 @@ export default function TicketCreate({ departments, mainCategories, subCategorie
     transform((data) => ({
       ...data,
       ticket_asset_id: data.ticket_asset_id === 'none' ? null : data.ticket_asset_id,
+      severity: isHiringMode ? '' : data.severity,
+      image: isHiringMode ? null : data.image,
     }));
-  }, [transform]);
+  }, [transform, isHiringMode]);
 
   // Fetch store balance when branch is selected in purchase mode
   useEffect(() => {
@@ -511,6 +524,32 @@ export default function TicketCreate({ departments, mainCategories, subCategorie
                 )}
               </div>
 
+              {isHiringMode && (
+                <div className="grid gap-4 md:grid-cols-2">
+                  <Field label="Position" error={(errors as any).position_id}>
+                    <SearchableSelect
+                      options={positions}
+                      value={data.position_id}
+                      onValueChange={(v) => setData('position_id', v)}
+                      placeholder="Select position"
+                      searchPlaceholder="Search positions..."
+                      emptyText="No position found."
+                    />
+                  </Field>
+
+                  <Field label="Branch / Head Office" error={(errors as any).beneficiary_branch_id}>
+                    <SearchableSelect
+                      options={branches}
+                      value={data.beneficiary_branch_id}
+                      onValueChange={(v) => setData('beneficiary_branch_id', v)}
+                      placeholder="Select branch"
+                      searchPlaceholder="Search branches..."
+                      emptyText="No branch found."
+                    />
+                  </Field>
+                </div>
+              )}
+
               {isSparePartMode && (
                 <Field label="Requested For Branch" error={(errors as any).beneficiary_branch_id}>
                   <select
@@ -617,47 +656,86 @@ export default function TicketCreate({ departments, mainCategories, subCategorie
                     </div>
                   )}
 
-                  <Field label="Description *" error={errors.description}>
+                  {isHiringMode && (
+                    <div className="grid gap-4 md:grid-cols-2">
+                      <Field label="Experience" error={(errors as any).experience}>
+                        <Select value={data.experience} onValueChange={(v) => setData('experience', v)}>
+                          <SelectTrigger>
+                            <SelectValue placeholder="Select experience" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {hiringExperienceOptions.map((option) => (
+                              <SelectItem key={option} value={option}>
+                                {option}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </Field>
+
+                      <Field label="Preferred start date" error={errors.preferred_deadline}>
+                        <Input
+                          type="date"
+                          value={data.preferred_deadline}
+                          onChange={(e) => setData('preferred_deadline', e.target.value)}
+                          required
+                        />
+                      </Field>
+                    </div>
+                  )}
+
+                  <Field label={isHiringMode ? 'Description (optional)' : 'Description *'} error={errors.description}>
+
                     <Textarea
                       rows={5}
                       value={data.description}
                       placeholder={isTelegramMode ? "Proposed Group Name: ...\nGroup Type: ...\nPurpose: ..." : "Describe your request..."}
                       onChange={(e) => setData('description', e.target.value)}
-                      required
+                      required={!isHiringMode}
                     />
                   </Field>
-                  <Field label="Attach Photo (Optional)" error={(errors as any).image}>
-                    <Input
-                      type="file"
-                      accept="image/*"
-                      onChange={(e) => setData('image', e.target.files?.[0] || null)}
-                    />
-                    <p className="text-xs text-muted-foreground mt-1">
-                      Attach an image/photo (JPEG, PNG, WEBP, up to 5MB) to help managers and technicians understand the case.
-                    </p>
-                  </Field>
+                  {!isHiringMode && (
+                    <Field label="Attach Photo (Optional)" error={(errors as any).image}>
+                      <Input
+                        type="file"
+                        accept="image/*"
+                        onChange={(e) => setData('image', e.target.files?.[0] || null)}
+                      />
+                      <p className="text-xs text-muted-foreground mt-1">
+                        Attach an image/photo (JPEG, PNG, WEBP, up to 5MB) to help managers and technicians understand the case.
+                      </p>
+                    </Field>
+                  )}
                 </>
               )}
 
               <div className="grid gap-4 md:grid-cols-2">
-                <Field label={`Severity ${isAnyPurchaseMode ? '(optional)' : ''}`} error={errors.severity}>
-                  <Select value={data.severity} onValueChange={(v) => setData('severity', v)}>
-                    <SelectTrigger>
-                      <SelectValue placeholder="Select severity" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {severities.map((s) => (
-                        <SelectItem key={s} value={s}>
-                          {s}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </Field>
+                {!isHiringMode && (
+                  <Field label={`Severity ${isAnyPurchaseMode ? '(optional)' : ''}`} error={errors.severity}>
+                    <Select value={data.severity} onValueChange={(v) => setData('severity', v)}>
+                      <SelectTrigger>
+                        <SelectValue placeholder="Select severity" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {severities.map((s) => (
+                          <SelectItem key={s} value={s}>
+                            {s}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                )}
 
-                <Field label="Preferred Deadline" error={errors.preferred_deadline}>
-                  <Input type="date" value={data.preferred_deadline} onChange={(e) => setData('preferred_deadline', e.target.value)} />
-                </Field>
+                {!isHiringMode && (
+                  <Field label="Preferred Deadline" error={errors.preferred_deadline}>
+                    <Input
+                      type="date"
+                      value={data.preferred_deadline}
+                      onChange={(e) => setData('preferred_deadline', e.target.value)}
+                    />
+                  </Field>
+                )}
               </div>
 
               {isAnyPurchaseMode && (

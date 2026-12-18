@@ -13,11 +13,13 @@ use App\Models\Department;
 use App\Models\FiscalMonth;
 use App\Models\FiscalYear;
 use App\Models\Branch;
+use App\Models\Position;
 use App\Models\StoreBalance;
 use App\Models\Ticket;
 use App\Models\TicketAsset;
-use App\Models\TicketMainCategory;
+use App\Models\TicketHiringAction;
 use App\Models\TicketSubCategory;
+use App\Models\TicketMainCategory;
 use App\Models\User;
 use App\Services\TicketActionService;
 use App\Services\TelegramTicketNotificationService;
@@ -373,10 +375,15 @@ class TicketController extends Controller
             'spareParts' => $spareParts,
             // Beneficiary selection
             'branches' => \App\Models\Branch::orderBy('name')->get(['id', 'name']),
+            'positions' => Position::orderBy('title')->get(['id', 'title'])->map(fn (Position $position) => [
+                'id' => $position->id,
+                'name' => $position->title,
+            ])->values(),
             'allDepartments' => Department::orderBy('name')->get(['id', 'name']),
             // Fiscal Year/Month selection (Purchase Request only)
             'fiscalYears' => FiscalYear::all(['id', 'name']),
             'fiscalMonths' => FiscalMonth::all(['id', 'name', 'fiscal_year_id']),
+            'hiringExperienceOptions' => Ticket::HIRING_EXPERIENCE_OPTIONS,
         ]);
     }
 
@@ -417,6 +424,10 @@ class TicketController extends Controller
 
         $title = $request->input('title');
         $sub = TicketSubCategory::find($validated['ticket_sub_category_id']);
+        $isHiringRequest = $sub && TicketSubCategory::isHiringRequestName($sub->name);
+        if ($isHiringRequest) {
+            $title = Position::query()->whereKey($validated['position_id'] ?? null)->value('title') ?: $title;
+        }
         if (!$title) {
             $asset = ($validated['ticket_asset_id'] ?? null) ? TicketAsset::find($validated['ticket_asset_id']) : null;
             $title = $asset?->name ?: ($sub?->name ?: 'Ticket');
@@ -427,8 +438,8 @@ class TicketController extends Controller
             $validated['description'] = '';
         }
 
-        // Special handling for Purchase Request categories
-        if ($validated['ticket_main_category_id'] == self::PURCHASE_REQUEST_CAT_ID || $validated['ticket_main_category_id'] == self::SPARE_PART_PURCHASE_REQUEST_CAT_ID) {
+        // Severity is not collected for hiring requests or purchase categories, but the column is required.
+        if ($isHiringRequest || $validated['ticket_main_category_id'] == self::PURCHASE_REQUEST_CAT_ID || $validated['ticket_main_category_id'] == self::SPARE_PART_PURCHASE_REQUEST_CAT_ID) {
             if (empty($validated['severity'])) {
                 $validated['severity'] = \App\Enums\TicketSeverity::NoImpact->value;
             }
@@ -440,7 +451,7 @@ class TicketController extends Controller
 
         return DB::transaction(function () use ($validated, $user, $employee, $title, $request) {
             $ticket = Ticket::create([
-                ...collect($validated)->except(['products', 'is_spare_part_request', 'image'])->toArray(),
+                ...collect($validated)->except(['products', 'is_spare_part_request', 'image', 'position_id'])->toArray(),
                 'user_id' => $user->id,
                 'title' => $title,
                 'status' => TicketStatus::PendingApproval,
@@ -494,6 +505,7 @@ class TicketController extends Controller
             'fiscalYear:id,name',
             'fiscalMonth:id,name,fiscal_year_id',
             'telegramGroup',
+            'hiringActions.user:id,name',
         ]);
         $currentAssignment = $ticket->assignments()->where('is_current', true)->with('assignee')->first();
         $staffOptions = User::where('users.is_active', true)
@@ -553,8 +565,57 @@ class TicketController extends Controller
                     || $user->hasRole('Super Admin')
                     || $isManager
                     || $isAssignee,
+                'canRecordHiringAction' => $isAssignee
+                    || $isManager
+                    || $user->hasRole('Super Admin')
+                    || $user->hasRole('Ticket Super Admin')
+                    || $user->can('ticket.status.update')
+                    || $user->can('ticket.assign')
+                    || $user->can('ticket.done'),
             ]),
         ]);
+    }
+
+    public function storeHiringAction(Request $request, Ticket $ticket)
+    {
+        $this->authorize('view', $ticket);
+
+        $ticket->loadMissing('subCategory');
+        if (!TicketSubCategory::isHiringRequestName($ticket->subCategory?->name)) {
+            abort(404);
+        }
+
+        $user = $request->user();
+        $isAssignee = $ticket->assignments()->where('is_current', true)->where('assigned_to', $user->id)->exists();
+        $isManager = $user->isManagerOfDepartment($ticket->department_id);
+        $canRecord = $isAssignee
+            || $isManager
+            || $user->hasRole('Super Admin')
+            || $user->hasRole('Ticket Super Admin')
+            || $user->can('ticket.status.update')
+            || $user->can('ticket.assign')
+            || $user->can('ticket.done');
+
+        if (!$canRecord) {
+            abort(403);
+        }
+
+        $validated = $request->validate([
+            'action_taken' => ['required', 'string', Rule::in(TicketHiringAction::ACTIONS)],
+            'other_detail' => ['required_if:action_taken,Other', 'nullable', 'string', 'max:200'],
+            'remark' => ['nullable', 'string'],
+            'expected_date' => ['nullable', 'date'],
+        ]);
+
+        $ticket->hiringActions()->create([
+            'user_id' => $user->id,
+            'action_taken' => $validated['action_taken'],
+            'other_detail' => $validated['action_taken'] === 'Other' ? ($validated['other_detail'] ?? null) : null,
+            'remark' => $validated['remark'] ?? null,
+            'expected_date' => $validated['expected_date'] ?? null,
+        ]);
+
+        return redirect()->route('tickets.show', $ticket);
     }
 
     public function getAvailableStatusesForUser(User $user, Ticket $ticket): array
