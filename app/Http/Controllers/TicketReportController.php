@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Enums\TicketStatus;
 use App\Models\Department;
 use App\Models\Ticket;
 use App\Models\TicketRating;
@@ -22,30 +23,55 @@ class TicketReportController extends Controller
             abort(403, 'Unauthorized access to ticketing performance reports.');
         }
 
-        // 1. Determine Date Range
+        // 1. Determine Date Range & Filters
         $period = $request->input('period', 'monthly');
-        $departmentId = $request->input('department_id', 'all');
+        $month = $request->input('month', '');
+        $status = $request->input('status', 'all');
+        $departmentId = $request->input('department_id', 'all'); // Reported To
+        $reportingDepartmentId = $request->input('reporting_department_id', 'all'); // Reporting Department
 
         $now = Carbon::now();
-        if ($period === 'daily') {
+        $startDate = null;
+        $endDate = null;
+
+        if ($month !== '' && $month !== 'all' && preg_match('/^\d{4}-\d{2}$/', $month)) {
+            $parsedMonth = Carbon::createFromFormat('Y-m', $month);
+            $startDate = $parsedMonth->copy()->startOfMonth()->startOfDay();
+            $endDate = $parsedMonth->copy()->endOfMonth()->endOfDay();
+            $period = 'month';
+        } elseif ($period === 'all' || ($month === 'all' && !$request->filled('period'))) {
+            $period = 'all';
+            $month = 'all';
+        } elseif ($period === 'daily') {
+            $month = 'all';
             $startDate = $now->copy()->startOfDay();
             $endDate = $now->copy()->endOfDay();
         } elseif ($period === 'weekly') {
+            $month = 'all';
             $startDate = $now->copy()->startOfWeek();
             $endDate = $now->copy()->endOfWeek();
-        } elseif ($period === 'custom' && $request->filled('start_date') && $request->filled('end_date')) {
-            $startDate = Carbon::parse($request->input('start_date'))->startOfDay();
-            $endDate = Carbon::parse($request->input('end_date'))->endOfDay();
+        } elseif ($period === 'custom' && ($request->filled('start_date') || $request->filled('end_date'))) {
+            $month = 'all';
+            $startDate = $request->filled('start_date') ? Carbon::parse($request->input('start_date'))->startOfDay() : null;
+            $endDate = $request->filled('end_date') ? Carbon::parse($request->input('end_date'))->endOfDay() : null;
         } else {
             // Default: monthly (current month)
             $period = 'monthly';
+            $month = $now->format('Y-m');
             $startDate = $now->copy()->startOfMonth();
             $endDate = $now->copy()->endOfMonth();
         }
 
         // 2. Base Query Scoping
-        $query = Ticket::query()
-            ->whereBetween('created_at', [$startDate, $endDate]);
+        $query = Ticket::query();
+
+        if ($startDate && $endDate) {
+            $query->whereBetween('created_at', [$startDate, $endDate]);
+        } elseif ($startDate) {
+            $query->where('created_at', '>=', $startDate);
+        } elseif ($endDate) {
+            $query->where('created_at', '<=', $endDate);
+        }
 
         if (!$user->can('ticket.view.all')) {
             $managedIds = $user->managedDepartmentIds();
@@ -56,7 +82,27 @@ class TicketReportController extends Controller
             $query->where('department_id', (int) $departmentId);
         }
 
-        $tickets = $query->with(['department', 'ratings', 'requestorBranch', 'assignments.assignee'])->get();
+        if ($reportingDepartmentId !== 'all' && is_numeric($reportingDepartmentId)) {
+            $query->where('requestor_department_id', (int) $reportingDepartmentId);
+        }
+
+        if ($status !== 'all' && $status !== '') {
+            $query->where('status', $status);
+        }
+
+        $tickets = $query->with([
+            'department',
+            'ratings',
+            'requestorBranch',
+            'requestorDepartment:id,name',
+            'beneficiaryBranch:id,name',
+            'requestor:id,name',
+            'mainCategory:id,name',
+            'subCategory:id,name',
+            'asset:id,name',
+            'assignments.assignee',
+            'statusHistory.user:id,name',
+        ])->latest('created_at')->get();
 
         // 3. Overview Metric Summaries
         $totalTickets = $tickets->count();
@@ -209,6 +255,69 @@ class TicketReportController extends Controller
             'avg_rating' => $avgRating,
         ];
 
+        // 8. Detailed Ticket List (metadata, reported date, last status updated date, current status, assignee)
+        $ticketDetails = $tickets->map(function ($t) {
+            $currentAssignment = $t->assignments->firstWhere('is_current', true)
+                ?? $t->assignments->sortByDesc('id')->first();
+            $lastStatusEntry = $t->statusHistory->sortByDesc('id')->first();
+            $statusValue = $t->status?->value ?? 'pending_approval';
+            $isResolved = in_array($statusValue, ['done', 'ticket_approved', 'closed'], true);
+            $resolvedAt = $t->closed_at ?? $t->done_at ?? ($isResolved ? $t->updated_at : null);
+            $lastStatusUpdatedAt = $lastStatusEntry?->created_at
+                ?? $t->closed_at
+                ?? $t->done_at
+                ?? $t->in_progress_at
+                ?? $t->assigned_at
+                ?? $t->updated_at;
+
+            return [
+                'id' => $t->id,
+                'title' => $t->title ?: ($t->mainCategory?->name ?? "Ticket #{$t->id}"),
+                'main_category' => $t->mainCategory?->name ?? '—',
+                'sub_category' => $t->subCategory?->name ?? '—',
+                'asset_name' => $t->asset?->name ?? null,
+                'severity' => $t->severity?->value ?? null,
+                'department_name' => $t->department?->name ?? '—',
+                'reported_to' => $t->department?->name ?? '—',
+                'reporting_department' => $t->requestorDepartment?->name ?? '—',
+                'requestor_name' => $t->requestor_full_name ?: ($t->requestor?->name ?? '—'),
+                'branch_name' => $t->requestorBranch?->name ?? '—',
+                'beneficiary_branch' => $t->beneficiaryBranch?->name ?? null,
+                'assignee_name' => $currentAssignment?->assignee?->name ?? 'Unassigned',
+                'assigned_at' => ($currentAssignment?->created_at ?? $t->assigned_at)?->toIso8601String(),
+                'priority' => $t->priority?->value ?? 'medium',
+                'status' => $statusValue,
+                'reported_date' => $t->created_at?->toIso8601String(),
+                'created_at' => $t->created_at?->toIso8601String(),
+                'last_status_updated_at' => $lastStatusUpdatedAt?->toIso8601String(),
+                'last_status_updated_by' => $lastStatusEntry?->user?->name ?? null,
+                'updated_at' => $t->updated_at?->toIso8601String(),
+                'resolved_at' => $resolvedAt?->toIso8601String(),
+                'deadline' => ($t->deadline ?? $t->preferred_deadline)?->toDateString(),
+                'rating' => $t->ratings->first()?->stars,
+            ];
+        })->values()->all();
+
+        // Available months for Month filter (from earliest ticket to current month)
+        $minTicketDate = Ticket::min('created_at');
+        $monthStartCursor = $minTicketDate ? Carbon::parse($minTicketDate)->startOfMonth() : $now->copy()->startOfMonth();
+        $monthEndCursor = $now->copy()->startOfMonth();
+        $monthOptions = [];
+        $cursor = $monthEndCursor->copy();
+        while ($cursor->gte($monthStartCursor)) {
+            $monthOptions[] = [
+                'value' => $cursor->format('Y-m'),
+                'label' => $cursor->format('F Y'),
+            ];
+            $cursor->subMonth();
+        }
+
+        // Reporting Departments options
+        $reportingDeptIds = Ticket::whereNotNull('requestor_department_id')->distinct()->pluck('requestor_department_id');
+        $reportingDepartments = $reportingDeptIds->isNotEmpty()
+            ? Department::whereIn('id', $reportingDeptIds)->select('id', 'name')->orderBy('name')->get()
+            : Department::select('id', 'name')->orderBy('name')->get();
+
         // Handle CSV Export Request
         if ($request->input('export') === 'csv') {
             $filename = "ticketing_performance_report_" . now()->format('Y_m_d_His') . ".csv";
@@ -220,12 +329,16 @@ class TicketReportController extends Controller
                 "Expires" => "0"
             ];
 
-            $callback = function () use ($summary, $managerPerformance, $technicianPerformance, $startDate, $endDate) {
+            $periodText = ($startDate && $endDate)
+                ? "{$startDate->toDateString()} to {$endDate->toDateString()}"
+                : ($startDate ? "From {$startDate->toDateString()}" : ($endDate ? "Until {$endDate->toDateString()}" : 'All Time'));
+
+            $callback = function () use ($summary, $managerPerformance, $technicianPerformance, $ticketDetails, $periodText) {
                 $file = fopen('php://output', 'w');
                 fputs($file, "\xEF\xBB\xBF"); // UTF-8 BOM for Excel
 
                 fputcsv($file, ['TICKETING PERFORMANCE & ANALYTICS EXECUTIVE REPORT']);
-                fputcsv($file, ['Period', "{$startDate->toDateString()} to {$endDate->toDateString()}"]);
+                fputcsv($file, ['Period', $periodText]);
                 fputcsv($file, ['Total Tickets Created', $summary['total_tickets']]);
                 fputcsv($file, ['Resolved Tickets', $summary['resolved_tickets']]);
                 fputcsv($file, ['Open/Pending Tickets', $summary['open_tickets']]);
@@ -266,6 +379,43 @@ class TicketReportController extends Controller
                         $tech['avg_rating'] . ' Stars',
                     ]);
                 }
+                fputcsv($file, []);
+
+                fputcsv($file, ['TICKET DETAILS']);
+                fputcsv($file, [
+                    'Ticket #',
+                    'Title',
+                    'Category',
+                    'Sub Category',
+                    'Reporting Department',
+                    'Requestor',
+                    'Branch',
+                    'Reported To',
+                    'Assigned To',
+                    'Priority',
+                    'Severity',
+                    'Current Status',
+                    'Reported Date',
+                    'Last Status Updated Date',
+                ]);
+                foreach ($ticketDetails as $t) {
+                    fputcsv($file, [
+                        '#' . $t['id'],
+                        $t['title'],
+                        $t['main_category'],
+                        $t['sub_category'],
+                        $t['reporting_department'],
+                        $t['requestor_name'],
+                        $t['branch_name'],
+                        $t['reported_to'],
+                        $t['assignee_name'],
+                        strtoupper($t['priority']),
+                        $t['severity'] ?? '—',
+                        $t['status'],
+                        $t['reported_date'] ? Carbon::parse($t['reported_date'])->format('Y-m-d H:i') : '—',
+                        $t['last_status_updated_at'] ? Carbon::parse($t['last_status_updated_at'])->format('Y-m-d H:i') : '—',
+                    ]);
+                }
 
                 fclose($file);
             };
@@ -276,9 +426,12 @@ class TicketReportController extends Controller
         return Inertia::render('tickets/reports', [
             'filters' => [
                 'period' => $period,
+                'month' => (string) $month,
+                'status' => (string) $status,
                 'department_id' => (string) $departmentId,
-                'start_date' => $startDate->toDateString(),
-                'end_date' => $endDate->toDateString(),
+                'reporting_department_id' => (string) $reportingDepartmentId,
+                'start_date' => $startDate ? $startDate->toDateString() : '',
+                'end_date' => $endDate ? $endDate->toDateString() : '',
             ],
             'summary' => $summary,
             'technicianPerformance' => $technicianPerformance,
@@ -286,8 +439,12 @@ class TicketReportController extends Controller
             'resolutionByPriority' => $resolutionByPriority,
             'ratingDistribution' => $ratingDistribution,
             'feedbackLog' => $feedbackLog,
+            'ticketDetails' => $ticketDetails,
             'options' => [
                 'departments' => Department::select('id', 'name')->orderBy('name')->get(),
+                'reportingDepartments' => $reportingDepartments,
+                'months' => $monthOptions,
+                'statuses' => array_column(TicketStatus::cases(), 'value'),
             ],
         ]);
     }

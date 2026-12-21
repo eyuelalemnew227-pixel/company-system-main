@@ -11,7 +11,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import AppLayout from '@/layouts/app-layout';
 import { cn } from '@/lib/utils';
 import { type BreadcrumbItem } from '@/types';
-import { Head, router, usePage } from '@inertiajs/react';
+import { Head, Link, router, usePage } from '@inertiajs/react';
 import { toast } from 'sonner';
 import {
   AlertTriangle,
@@ -24,9 +24,12 @@ import {
   Clock,
   Crown,
   Download,
+  ExternalLink,
   Filter,
+  ListChecks,
   MessageSquare,
   Printer,
+  Search,
   Send,
   Star,
   Ticket,
@@ -35,12 +38,15 @@ import {
   Users,
   XCircle,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 type PageProps = {
   filters: {
     period: string;
+    month: string;
+    status: string;
     department_id: string;
+    reporting_department_id: string;
     start_date: string;
     end_date: string;
   };
@@ -89,9 +95,64 @@ type PageProps = {
     comment: string | null;
     created_at: string;
   }[];
+  ticketDetails: {
+    id: number;
+    title: string;
+    main_category: string;
+    sub_category: string;
+    asset_name: string | null;
+    severity: string | null;
+    department_name: string;
+    reported_to: string;
+    reporting_department: string;
+    requestor_name: string;
+    branch_name: string;
+    beneficiary_branch: string | null;
+    assignee_name: string;
+    assigned_at: string | null;
+    priority: string;
+    status: string;
+    reported_date: string | null;
+    created_at: string | null;
+    last_status_updated_at: string | null;
+    last_status_updated_by: string | null;
+    updated_at: string | null;
+    resolved_at: string | null;
+    deadline: string | null;
+    rating: number | null;
+  }[];
   options: {
     departments: { id: number; name: string }[];
+    reportingDepartments: { id: number; name: string }[];
+    months: { value: string; label: string }[];
+    statuses: string[];
   };
+};
+
+const TICKET_STATUS_OPTIONS = [
+  'pending_approval',
+  'approved',
+  'not_started',
+  'in_progress',
+  'hold',
+  'escalated',
+  'done',
+  'ticket_approved',
+  'closed',
+  'rejected',
+] as const;
+
+const formatStatusLabel = (status: string) =>
+  status
+    .split('_')
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(' ');
+
+const formatDateTime = (iso: string | null) => {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return '—';
+  return `${d.toLocaleDateString()} ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
 };
 
 const breadcrumbs: BreadcrumbItem[] = [
@@ -100,21 +161,96 @@ const breadcrumbs: BreadcrumbItem[] = [
 ];
 
 export default function TicketingReport() {
-  const { filters, summary, technicianPerformance, managerPerformance, resolutionByPriority, ratingDistribution, feedbackLog, options } = usePage<PageProps>().props;
+  const {
+    filters,
+    summary,
+    technicianPerformance,
+    managerPerformance,
+    resolutionByPriority,
+    ratingDistribution,
+    feedbackLog,
+    ticketDetails = [],
+    options,
+  } = usePage<PageProps>().props;
 
   const [period, setPeriod] = useState(filters.period ?? 'monthly');
+  const [month, setMonth] = useState(filters.month ?? 'all');
+  const [statusFilter, setStatusFilter] = useState(filters.status ?? 'all');
   const [departmentId, setDepartmentId] = useState(filters.department_id ?? 'all');
+  const [reportingDepartmentId, setReportingDepartmentId] = useState(filters.reporting_department_id ?? 'all');
   const [deptOpen, setDeptOpen] = useState(false);
   const [startDate, setStartDate] = useState(filters.start_date ?? '');
   const [endDate, setEndDate] = useState(filters.end_date ?? '');
   const [sentimentFilter, setSentimentFilter] = useState<'all' | 'positive' | 'neutral' | 'critical'>('all');
+  const [ticketSearch, setTicketSearch] = useState('');
+  const [ticketStatusFilter, setTicketStatusFilter] = useState('all');
+  const [ticketReportedToFilter, setTicketReportedToFilter] = useState('all');
+  const [ticketReportingDeptFilter, setTicketReportingDeptFilter] = useState('all');
+  const [ticketPage, setTicketPage] = useState(1);
+  const TICKETS_PER_PAGE = 25;
+
+  useEffect(() => {
+    setPeriod(filters.period ?? 'monthly');
+    setMonth(filters.month ?? 'all');
+    setStatusFilter(filters.status ?? 'all');
+    setDepartmentId(filters.department_id ?? 'all');
+    setReportingDepartmentId(filters.reporting_department_id ?? 'all');
+    setStartDate(filters.start_date ?? '');
+    setEndDate(filters.end_date ?? '');
+  }, [filters]);
+
+  const statusCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    ticketDetails.forEach((t) => {
+      counts[t.status] = (counts[t.status] || 0) + 1;
+    });
+    return counts;
+  }, [ticketDetails]);
+
+  const uniqueReportedTo = useMemo(
+    () => Array.from(new Set(ticketDetails.map((t) => t.reported_to).filter((v) => v && v !== '—'))).sort(),
+    [ticketDetails]
+  );
+
+  const uniqueReportingDepts = useMemo(
+    () => Array.from(new Set(ticketDetails.map((t) => t.reporting_department).filter((v) => v && v !== '—'))).sort(),
+    [ticketDetails]
+  );
+
+  const filteredTickets = useMemo(() => {
+    const q = ticketSearch.trim().toLowerCase();
+    return ticketDetails.filter((t) => {
+      if (ticketStatusFilter !== 'all' && t.status !== ticketStatusFilter) {
+        return false;
+      }
+      if (ticketReportedToFilter !== 'all' && t.reported_to !== ticketReportedToFilter) {
+        return false;
+      }
+      if (ticketReportingDeptFilter !== 'all' && t.reporting_department !== ticketReportingDeptFilter) {
+        return false;
+      }
+      if (!q) return true;
+      const haystack = `#${t.id} ${t.id} ${t.title} ${t.main_category} ${t.sub_category} ${t.asset_name ?? ''} ${t.reported_to} ${t.reporting_department} ${t.requestor_name} ${t.branch_name} ${t.assignee_name} ${t.priority} ${t.severity ?? ''} ${t.status}`.toLowerCase();
+      return haystack.includes(q);
+    });
+  }, [ticketDetails, ticketSearch, ticketStatusFilter, ticketReportedToFilter, ticketReportingDeptFilter]);
+
+  const totalTicketPages = Math.max(1, Math.ceil(filteredTickets.length / TICKETS_PER_PAGE));
+  const safeTicketPage = Math.min(ticketPage, totalTicketPages);
+  const paginatedTickets = useMemo(() => {
+    const start = (safeTicketPage - 1) * TICKETS_PER_PAGE;
+    return filteredTickets.slice(start, start + TICKETS_PER_PAGE);
+  }, [filteredTickets, safeTicketPage]);
 
   const handleApplyFilter = () => {
     router.get(
       '/tickets/reports',
       {
         period,
+        month,
+        status: statusFilter,
         department_id: departmentId,
+        reporting_department_id: reportingDepartmentId,
         start_date: startDate,
         end_date: endDate,
       },
@@ -124,14 +260,32 @@ export default function TicketingReport() {
 
   const handleResetFilter = () => {
     setPeriod('monthly');
+    setMonth('all');
+    setStatusFilter('all');
     setDepartmentId('all');
+    setReportingDepartmentId('all');
     setStartDate('');
     setEndDate('');
+    setTicketSearch('');
+    setTicketStatusFilter('all');
+    setTicketReportedToFilter('all');
+    setTicketReportingDeptFilter('all');
+    setTicketPage(1);
     router.get('/tickets/reports', {}, { replace: true });
   };
 
   const handleExportCsv = () => {
-    window.location.href = `/tickets/reports?period=${period}&department_id=${departmentId}&start_date=${startDate}&end_date=${endDate}&export=csv`;
+    const params = new URLSearchParams({
+      period,
+      month,
+      status: statusFilter,
+      department_id: departmentId,
+      reporting_department_id: reportingDepartmentId,
+      start_date: startDate,
+      end_date: endDate,
+      export: 'csv',
+    });
+    window.location.href = `/tickets/reports?${params.toString()}`;
   };
 
   const [sendingReport, setSendingReport] = useState<'weekly' | 'monthly' | null>(null);
@@ -209,32 +363,92 @@ export default function TicketingReport() {
 
         {/* Filter Controls Card */}
         <Card className="bg-slate-50/80 border-slate-200 shadow-sm">
-          <CardContent className="p-4">
-            <div className="flex flex-col md:flex-row gap-4 items-end">
-              <div className="w-full md:w-48 space-y-1">
+          <CardContent className="p-4 space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
+              {/* Report Period */}
+              <div className="space-y-1">
                 <label className="text-xs font-bold text-slate-500 uppercase tracking-wider">Report Period</label>
-                <Select value={period} onValueChange={setPeriod}>
-                  <SelectTrigger className="bg-white border-slate-200">
+                <Select
+                  value={period}
+                  onValueChange={(val) => {
+                    setPeriod(val);
+                    if (val === 'all' || val === 'daily' || val === 'weekly' || val === 'custom') {
+                      setMonth('all');
+                    } else if (val === 'monthly' && options.months.length > 0) {
+                      setMonth(options.months[0].value);
+                    }
+                  }}
+                >
+                  <SelectTrigger className="bg-white border-slate-200 text-xs h-9">
                     <SelectValue placeholder="Select Period" />
                   </SelectTrigger>
                   <SelectContent>
+                    <SelectItem value="all">All Time</SelectItem>
                     <SelectItem value="daily">Daily (Today)</SelectItem>
                     <SelectItem value="weekly">Weekly (This Week)</SelectItem>
                     <SelectItem value="monthly">Monthly (This Month)</SelectItem>
+                    <SelectItem value="month">Specific Month</SelectItem>
                     <SelectItem value="custom">Custom Date Range</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
 
-              <div className="w-full md:w-64 space-y-1">
-                <label className="text-xs font-bold text-slate-500 uppercase tracking-wider">Target Department</label>
+              {/* Month Filter */}
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-slate-500 uppercase tracking-wider">Month</label>
+                <Select
+                  value={month}
+                  onValueChange={(val) => {
+                    setMonth(val);
+                    if (val === 'all') {
+                      setPeriod('all');
+                    } else {
+                      setPeriod('month');
+                    }
+                  }}
+                >
+                  <SelectTrigger className="bg-white border-slate-200 text-xs h-9">
+                    <SelectValue placeholder="All Months" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All Months</SelectItem>
+                    {options.months.map((m) => (
+                      <SelectItem key={m.value} value={m.value}>
+                        {m.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              {/* Status Filter */}
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-slate-500 uppercase tracking-wider">Status</label>
+                <Select value={statusFilter} onValueChange={setStatusFilter}>
+                  <SelectTrigger className="bg-white border-slate-200 text-xs h-9">
+                    <SelectValue placeholder="All Statuses" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All Statuses</SelectItem>
+                    {(options.statuses?.length ? options.statuses : [...TICKET_STATUS_OPTIONS]).map((st) => (
+                      <SelectItem key={st} value={st}>
+                        {formatStatusLabel(st)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              {/* Reported To (Target Department) */}
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-slate-500 uppercase tracking-wider">Reported To</label>
                 <Popover open={deptOpen} onOpenChange={setDeptOpen}>
                   <PopoverTrigger asChild>
                     <Button
                       variant="outline"
                       role="combobox"
                       aria-expanded={deptOpen}
-                      className="w-full justify-between bg-white border-slate-200 text-left font-normal text-sm"
+                      className="w-full justify-between bg-white border-slate-200 text-left font-normal text-xs h-9"
                     >
                       <span className="truncate">
                         {departmentId === 'all'
@@ -280,38 +494,57 @@ export default function TicketingReport() {
                 </Popover>
               </div>
 
-              {period === 'custom' && (
-                <>
-                  <div className="w-full md:w-40 space-y-1">
-                    <label className="text-xs font-bold text-slate-500 uppercase tracking-wider">From Date</label>
-                    <Input
-                      type="date"
-                      value={startDate}
-                      onChange={(e) => setStartDate(e.target.value)}
-                      className="bg-white border-slate-200"
-                    />
-                  </div>
-                  <div className="w-full md:w-40 space-y-1">
-                    <label className="text-xs font-bold text-slate-500 uppercase tracking-wider">To Date</label>
-                    <Input
-                      type="date"
-                      value={endDate}
-                      onChange={(e) => setEndDate(e.target.value)}
-                      className="bg-white border-slate-200"
-                    />
-                  </div>
-                </>
-              )}
+              {/* Reporting Department */}
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-slate-500 uppercase tracking-wider">Reporting Dept</label>
+                <Select value={reportingDepartmentId} onValueChange={setReportingDepartmentId}>
+                  <SelectTrigger className="bg-white border-slate-200 text-xs h-9">
+                    <SelectValue placeholder="All Reporting Depts" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All Reporting Depts</SelectItem>
+                    {options.reportingDepartments.map((d) => (
+                      <SelectItem key={d.id} value={String(d.id)}>
+                        {d.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
 
-              <div className="flex gap-2 w-full md:w-auto">
-                <Button onClick={handleApplyFilter} className="flex-1 md:flex-initial">
-                  <Filter className="mr-2 size-4" /> Filter Report
+              {/* Filter & Reset Actions */}
+              <div className="flex gap-2">
+                <Button onClick={handleApplyFilter} className="flex-1 h-9 text-xs font-semibold">
+                  <Filter className="mr-1.5 size-3.5" /> Filter Report
                 </Button>
-                <Button variant="outline" onClick={handleResetFilter} title="Reset Filter">
+                <Button variant="outline" onClick={handleResetFilter} title="Reset Filter" className="h-9 px-2.5 bg-white">
                   <XCircle className="size-4" />
                 </Button>
               </div>
             </div>
+
+            {period === 'custom' && (
+              <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-slate-200/80">
+                <div className="w-full sm:w-44 space-y-1">
+                  <label className="text-xs font-bold text-slate-500 uppercase tracking-wider">From Date</label>
+                  <Input
+                    type="date"
+                    value={startDate}
+                    onChange={(e) => setStartDate(e.target.value)}
+                    className="bg-white border-slate-200 h-9 text-xs"
+                  />
+                </div>
+                <div className="w-full sm:w-44 space-y-1">
+                  <label className="text-xs font-bold text-slate-500 uppercase tracking-wider">To Date</label>
+                  <Input
+                    type="date"
+                    value={endDate}
+                    onChange={(e) => setEndDate(e.target.value)}
+                    className="bg-white border-slate-200 h-9 text-xs"
+                  />
+                </div>
+              </div>
+            )}
           </CardContent>
         </Card>
 
@@ -396,6 +629,16 @@ export default function TicketingReport() {
             >
               <UserCheck className="size-4 text-primary" />
               Technician Performance Page
+            </TabsTrigger>
+            <TabsTrigger
+              value="tickets"
+              className="flex-1 md:flex-initial flex items-center justify-center gap-2 px-5 py-2.5 font-bold text-sm data-[state=active]:bg-white data-[state=active]:text-blue-700 data-[state=active]:shadow-sm rounded-md transition-all"
+            >
+              <ListChecks className="size-4 text-blue-600" />
+              Ticket Details
+              <Badge variant="secondary" className="ml-1 text-[11px] px-1.5 py-0 font-mono">
+                {ticketDetails.length}
+              </Badge>
             </TabsTrigger>
           </TabsList>
 
@@ -735,6 +978,292 @@ export default function TicketingReport() {
                     </TableBody>
                   </Table>
                 </div>
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          {/* Ticket Details Page */}
+          <TabsContent value="tickets" className="space-y-6 mt-4">
+            <Card className="shadow-sm border-l-4 border-l-blue-500">
+              <CardHeader className="border-b bg-slate-50/50 space-y-4">
+                <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2">
+                  <div>
+                    <CardTitle className="text-lg font-bold flex items-center gap-2">
+                      <ListChecks className="size-5 text-blue-600" />
+                      All Tickets & Status Details
+                    </CardTitle>
+                    <CardDescription>
+                      Detailed list of all tickets matching the selected period and department, including current workflow status, priority, assignee, and resolution timestamps.
+                    </CardDescription>
+                  </div>
+                  <Badge variant="outline" className="self-start md:self-auto font-mono text-xs">
+                    Showing {filteredTickets.length} of {ticketDetails.length} tickets
+                  </Badge>
+                </div>
+
+                {/* Search & Quick Table Filters */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 items-center print:hidden">
+                  <div className="relative sm:col-span-2">
+                    <Search className="absolute left-2.5 top-2.5 size-4 text-slate-400" />
+                    <Input
+                      placeholder="Search ticket #, title, category, asset, requestor, branch, assignee..."
+                      value={ticketSearch}
+                      onChange={(e) => {
+                        setTicketSearch(e.target.value);
+                        setTicketPage(1);
+                      }}
+                      className="pl-8 bg-white border-slate-200 text-xs h-9"
+                    />
+                  </div>
+                  <div>
+                    <Select
+                      value={ticketStatusFilter}
+                      onValueChange={(val) => {
+                        setTicketStatusFilter(val);
+                        setTicketPage(1);
+                      }}
+                    >
+                      <SelectTrigger className="bg-white border-slate-200 text-xs h-9">
+                        <SelectValue placeholder="Status" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="all">All Statuses</SelectItem>
+                        {TICKET_STATUS_OPTIONS.map((st) => (
+                          <SelectItem key={st} value={st}>
+                            {formatStatusLabel(st)} ({statusCounts[st] ?? 0})
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div>
+                    <Select
+                      value={ticketReportedToFilter}
+                      onValueChange={(val) => {
+                        setTicketReportedToFilter(val);
+                        setTicketPage(1);
+                      }}
+                    >
+                      <SelectTrigger className="bg-white border-slate-200 text-xs h-9">
+                        <SelectValue placeholder="Reported To" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="all">All Reported To</SelectItem>
+                        {uniqueReportedTo.map((dept) => (
+                          <SelectItem key={dept} value={dept}>
+                            {dept}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Select
+                      value={ticketReportingDeptFilter}
+                      onValueChange={(val) => {
+                        setTicketReportingDeptFilter(val);
+                        setTicketPage(1);
+                      }}
+                    >
+                      <SelectTrigger className="bg-white border-slate-200 text-xs h-9 flex-1">
+                        <SelectValue placeholder="Reporting Dept" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="all">All Reporting Depts</SelectItem>
+                        {uniqueReportingDepts.map((dept) => (
+                          <SelectItem key={dept} value={dept}>
+                            {dept}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    {(ticketSearch !== '' || ticketStatusFilter !== 'all' || ticketReportedToFilter !== 'all' || ticketReportingDeptFilter !== 'all') && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          setTicketSearch('');
+                          setTicketStatusFilter('all');
+                          setTicketReportedToFilter('all');
+                          setTicketReportingDeptFilter('all');
+                          setTicketPage(1);
+                        }}
+                        className="h-9 px-2.5 text-xs bg-white shrink-0"
+                        title="Clear table filters"
+                      >
+                        <XCircle className="size-3.5" />
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              </CardHeader>
+
+              <CardContent className="p-0">
+                <div className="overflow-x-auto">
+                  <Table>
+                    <TableHeader className="bg-slate-100">
+                      <TableRow>
+                        <TableHead className="font-bold text-slate-700 w-[80px]">Ticket #</TableHead>
+                        <TableHead className="font-bold text-slate-700 min-w-[230px]">Ticket & Metadata</TableHead>
+                        <TableHead className="font-bold text-slate-700">Reporting Dept & Requestor</TableHead>
+                        <TableHead className="font-bold text-slate-700">Reported To</TableHead>
+                        <TableHead className="font-bold text-slate-700">Assigned To</TableHead>
+                        <TableHead className="font-bold text-slate-700 text-center">Priority</TableHead>
+                        <TableHead className="font-bold text-slate-700 text-center">Current Status</TableHead>
+                        <TableHead className="font-bold text-slate-700 text-right whitespace-nowrap">Reported Date</TableHead>
+                        <TableHead className="font-bold text-slate-700 text-right whitespace-nowrap">Last Status Updated</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {paginatedTickets.length === 0 ? (
+                        <TableRow>
+                          <TableCell colSpan={9} className="h-28 text-center text-slate-400 italic">
+                            No tickets found matching the selected filters.
+                          </TableCell>
+                        </TableRow>
+                      ) : (
+                        paginatedTickets.map((t) => {
+                          const pri = (t.priority || 'medium').toLowerCase();
+                          const priCls =
+                            pri === 'urgent'
+                              ? 'bg-red-50 text-red-700 border-red-200'
+                              : pri === 'high'
+                              ? 'bg-orange-50 text-orange-700 border-orange-200'
+                              : pri === 'medium'
+                              ? 'bg-blue-50 text-blue-700 border-blue-200'
+                              : 'bg-slate-50 text-slate-700 border-slate-200';
+
+                          return (
+                            <TableRow key={t.id} className="hover:bg-slate-50 align-top">
+                              <TableCell className="font-mono text-xs font-semibold text-slate-600 py-3">
+                                <Link
+                                  href={`/tickets/${t.id}`}
+                                  className="text-blue-600 hover:text-blue-800 hover:underline inline-flex items-center gap-1"
+                                >
+                                  #{t.id}
+                                  <ExternalLink className="size-3 opacity-70" />
+                                </Link>
+                              </TableCell>
+                              <TableCell className="py-3 max-w-[300px]">
+                                <Link
+                                  href={`/tickets/${t.id}`}
+                                  className="font-semibold text-sm text-slate-900 hover:text-blue-700 hover:underline line-clamp-1"
+                                  title={t.title}
+                                >
+                                  {t.title}
+                                </Link>
+                                <div className="text-xs text-muted-foreground mt-0.5 truncate">
+                                  {t.main_category}
+                                  {t.sub_category && t.sub_category !== '—' ? ` / ${t.sub_category}` : ''}
+                                </div>
+                                {(t.asset_name || t.severity || t.deadline || t.rating) && (
+                                  <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                                    {t.asset_name && (
+                                      <Badge variant="secondary" className="text-[10px] px-1.5 py-0 font-normal">
+                                        Asset: {t.asset_name}
+                                      </Badge>
+                                    )}
+                                    {t.severity && (
+                                      <Badge variant="outline" className="text-[10px] px-1.5 py-0 capitalize text-slate-600">
+                                        {t.severity}
+                                      </Badge>
+                                    )}
+                                    {t.deadline && (
+                                      <span className="text-[10px] text-amber-700 font-medium">
+                                        Due: {t.deadline}
+                                      </span>
+                                    )}
+                                    {t.rating && (
+                                      <span className="text-[10px] font-bold text-amber-600 inline-flex items-center gap-0.5">
+                                        {t.rating} <Star className="size-2.5 fill-amber-400 text-amber-400" />
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                              </TableCell>
+                              <TableCell className="py-3">
+                                <Badge variant="outline" className="font-medium bg-indigo-50/70 text-indigo-800 border-indigo-200 text-[11px] mb-1">
+                                  {t.reporting_department}
+                                </Badge>
+                                <div className="text-xs font-medium text-slate-800">{t.requestor_name}</div>
+                                <div className="text-[11px] text-muted-foreground flex items-center gap-1 mt-0.5">
+                                  <Building2 className="size-3 shrink-0" />
+                                  <span>{t.branch_name}</span>
+                                </div>
+                              </TableCell>
+                              <TableCell className="py-3">
+                                <Badge variant="outline" className="font-medium bg-amber-50 text-amber-900 border-amber-200 text-xs">
+                                  {t.reported_to}
+                                </Badge>
+                              </TableCell>
+                              <TableCell className="py-3 text-xs">
+                                {t.assignee_name !== 'Unassigned' ? (
+                                  <div>
+                                    <div className="font-medium text-slate-800">{t.assignee_name}</div>
+                                    {t.assigned_at && (
+                                      <div className="text-[11px] text-muted-foreground mt-0.5">
+                                        {formatDateTime(t.assigned_at)}
+                                      </div>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <span className="text-slate-400 italic">Unassigned</span>
+                                )}
+                              </TableCell>
+                              <TableCell className="py-3 text-center">
+                                <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full border ${priCls}`}>
+                                  {pri.toUpperCase()}
+                                </span>
+                              </TableCell>
+                              <TableCell className="py-3 text-center whitespace-nowrap">
+                                <StatusBadge status={t.status} />
+                              </TableCell>
+                              <TableCell className="py-3 text-right text-xs whitespace-nowrap font-medium text-slate-700">
+                                {formatDateTime(t.reported_date)}
+                              </TableCell>
+                              <TableCell className="py-3 text-right text-xs whitespace-nowrap">
+                                <div className="font-medium text-slate-700">{formatDateTime(t.last_status_updated_at)}</div>
+                                {t.last_status_updated_by && (
+                                  <div className="text-[11px] text-muted-foreground mt-0.5">
+                                    by {t.last_status_updated_by}
+                                  </div>
+                                )}
+                              </TableCell>
+                            </TableRow>
+                          );
+                        })
+                      )}
+                    </TableBody>
+                  </Table>
+                </div>
+
+                {totalTicketPages > 1 && (
+                  <div className="flex items-center justify-between px-4 py-3 border-t bg-slate-50/50 text-xs print:hidden">
+                    <span className="text-muted-foreground">
+                      Page {safeTicketPage} of {totalTicketPages} ({filteredTickets.length} tickets)
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={safeTicketPage <= 1}
+                        onClick={() => setTicketPage((p) => Math.max(1, p - 1))}
+                        className="h-7 px-2.5 text-xs bg-white"
+                      >
+                        Previous
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={safeTicketPage >= totalTicketPages}
+                        onClick={() => setTicketPage((p) => Math.min(totalTicketPages, p + 1))}
+                        className="h-7 px-2.5 text-xs bg-white"
+                      >
+                        Next
+                      </Button>
+                    </div>
+                  </div>
+                )}
               </CardContent>
             </Card>
           </TabsContent>
