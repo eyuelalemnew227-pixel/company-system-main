@@ -50,6 +50,8 @@ Route::prefix('forms')->middleware('forms.api')->group(function () {
 // Standalone API Gateway matching https://kaldisbunnaet.com/api/api.php?endpoint=...&api_key=...
 Route::middleware('forms.api')->group(function () {
     Route::any('/api.php', [\App\Http\Controllers\FormApiController::class, 'apiPhpGateway']);
+    Route::get('/reports/checklist-summary', [\App\Http\Controllers\ChecklistSummaryReportController::class, 'api']);
+    Route::get('/reports/checklist-summary.json', [\App\Http\Controllers\ChecklistSummaryReportController::class, 'api']);
 });
 
 // KPI Library API Endpoints (Secured by FormsApiAuthMiddleware: API key or session/token)

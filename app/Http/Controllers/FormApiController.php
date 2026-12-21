@@ -1042,6 +1042,10 @@ class FormApiController extends Controller
                         'name' => 'Forms / Checklists List',
                         'url' => '?endpoint=forms',
                     ],
+                    [
+                        'name' => 'Checklist Summary for Employees',
+                        'url' => '?endpoint=checklist_summary',
+                    ],
                 ],
             ]);
         }
@@ -1115,11 +1119,15 @@ class FormApiController extends Controller
             ]);
         }
 
+        if ($endpoint === 'checklist_summary' || $endpoint === 'checklist-summary') {
+            return app(ChecklistSummaryReportController::class)->api($request);
+        }
+
         return response()->json([
             'status' => 'error',
             'code' => 404,
             'message' => "Endpoint '{$endpoint}' not found.",
-            'hint' => 'Call ?endpoint=health to see all available endpoints: submissions, answers, sections, forms.',
+            'hint' => 'Call ?endpoint=health to see all available endpoints: submissions, answers, sections, forms, checklist_summary.',
         ], 404);
     }
 

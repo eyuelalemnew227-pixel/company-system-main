@@ -24,17 +24,7 @@ class ChecklistSummaryReportController extends Controller
     {
         @ini_set('memory_limit', '512M');
 
-        $fiscalYears = Cache::remember('dashboard_fiscal_years', 3600, function () {
-            return FiscalYear::select('id', 'name', 'gregorian_start_date', 'gregorian_end_date')
-                ->orderBy('gregorian_start_date', 'desc')
-                ->get();
-        });
-
-        $fiscalMonths = Cache::remember('dashboard_fiscal_months', 3600, function () {
-            return FiscalMonth::select('id', 'fiscal_year_id', 'name', 'gregorian_start_date', 'gregorian_end_date')
-                ->orderBy('gregorian_start_date', 'asc')
-                ->get();
-        });
+        [$fiscalYears, $fiscalMonths, $currentYear, $currentMonth] = $this->getFiscalData();
 
         $branches = Cache::remember('dashboard_branches', 3600, function () {
             return Branch::where('is_sales_generating', 1)
@@ -50,18 +40,6 @@ class ChecklistSummaryReportController extends Controller
                 ->get()
                 ->unique(fn ($d) => mb_strtolower(trim($d->name)))
                 ->values();
-        });
-
-        // Determine current fiscal month and year
-        $now = now();
-        $currentMonth = $fiscalMonths->first(function ($m) use ($now) {
-            return $m->gregorian_start_date && $m->gregorian_end_date
-                && $now->between(Carbon::parse($m->gregorian_start_date)->startOfDay(), Carbon::parse($m->gregorian_end_date)->endOfDay());
-        });
-
-        $currentYear = $fiscalYears->first(function ($y) use ($now) {
-            return $y->gregorian_start_date && $y->gregorian_end_date
-                && $now->between(Carbon::parse($y->gregorian_start_date)->startOfDay(), Carbon::parse($y->gregorian_end_date)->endOfDay());
         });
 
         // Filters with smart defaults: default to current month if not explicitly specified and no custom date range
@@ -80,12 +58,7 @@ class ChecklistSummaryReportController extends Controller
             'end_date' => $request->input('end_date', ''),
         ];
 
-        $ver = Cache::get('checklist_summary_ver', 3);
-        $cacheKey = "checklist_summary_v{$ver}_" . md5(json_encode($filters));
-
-        $summaryData = Cache::remember($cacheKey, 300, function () use ($filters) {
-            return $this->scoringService->getEmployeeChecklistSummary($filters);
-        });
+        $summaryData = $this->getCachedSummary($filters);
 
         return Inertia::render('reports/checklist-summary', [
             'summaryRows' => $summaryData['rows'],
@@ -98,6 +71,97 @@ class ChecklistSummaryReportController extends Controller
             'currentFiscalYearId' => $currentYear?->id,
             'currentFiscalMonthId' => $currentMonth?->id,
         ]);
+    }
+
+    /**
+     * Return full Checklist Summary for Employees as JSON (unpaginated) or CSV.
+     * GET /api/reports/checklist-summary
+     */
+    public function api(Request $request)
+    {
+        @ini_set('memory_limit', '512M');
+
+        if (strtolower((string) $request->query('format', 'json')) === 'csv') {
+            return $this->export($request);
+        }
+
+        [, , $currentYear, $currentMonth] = $this->getFiscalData();
+
+        $period = strtolower((string) $request->input('period', ''));
+        $fiscalYearId = $request->input('fiscal_year_id', $period === 'current' ? 'current' : 'all');
+        $fiscalMonthId = $request->input('fiscal_month_id', $period === 'current' ? 'current' : 'all');
+
+        if ($fiscalYearId === 'current') {
+            $fiscalYearId = $currentYear ? (string) $currentYear->id : 'all';
+        }
+        if ($fiscalMonthId === 'current') {
+            $fiscalMonthId = $currentMonth ? (string) $currentMonth->id : 'all';
+        }
+
+        $filters = [
+            'fiscal_year_id' => (string) $fiscalYearId,
+            'fiscal_month_id' => (string) $fiscalMonthId,
+            'branch_id' => (string) $request->input('branch_id', 'all'),
+            'department_id' => (string) $request->input('department_id', 'all'),
+            'completion_status' => (string) $request->input('completion_status', 'all'),
+            'search' => (string) $request->input('search', ''),
+            'start_date' => (string) $request->input('start_date', ''),
+            'end_date' => (string) $request->input('end_date', ''),
+        ];
+
+        $level = strtolower((string) $request->input('level', 'employee'));
+
+        if (in_array($level, ['submission', 'submissions', 'daily', 'detail', 'details'], true)) {
+            $data = $this->getCachedSubmissionRows($filters);
+
+            if ($request->boolean('raw') || $request->boolean('flat')) {
+                return response()->json($data);
+            }
+
+            return response()->json([
+                'status' => 'success',
+                'level' => 'submissions',
+                'count' => count($data),
+                'filters' => $filters,
+                'data' => $data,
+            ]);
+        }
+
+        $summaryData = $this->getCachedSummary($filters);
+        $rows = array_map(function ($row) {
+            $row['completion_status'] = ($row['score_type_1'] !== null && $row['score_type_2'] !== null)
+                ? 'complete'
+                : 'partial';
+            return $row;
+        }, $summaryData['rows']);
+
+        $branchSummary = $this->buildGroupedSummary($rows, 'branch', false);
+
+        $data = match ($level) {
+            'branch' => $branchSummary,
+            'department' => $this->buildGroupedSummary($rows, 'department', false),
+            'branch_department' => $this->buildBranchDepartmentSummary($rows, false),
+            default => $rows,
+        };
+
+        if ($request->boolean('raw') || $request->boolean('flat')) {
+            return response()->json($data);
+        }
+
+        $response = [
+            'status' => 'success',
+            'level' => $level,
+            'count' => count($data),
+            'filters' => $filters,
+            'metrics' => $summaryData['metrics'],
+            'data' => $data,
+        ];
+
+        if ($level === 'employee') {
+            $response['branch_summary'] = $branchSummary;
+        }
+
+        return response()->json($response);
     }
 
     public function export(Request $request)
@@ -117,12 +181,7 @@ class ChecklistSummaryReportController extends Controller
 
         $level = $request->input('level', $request->input('export_type', 'employee'));
 
-        $ver = Cache::get('checklist_summary_ver', 3);
-        $cacheKey = "checklist_summary_v{$ver}_" . md5(json_encode($filters));
-
-        $summaryData = Cache::remember($cacheKey, 300, function () use ($filters) {
-            return $this->scoringService->getEmployeeChecklistSummary($filters);
-        });
+        $summaryData = $this->getCachedSummary($filters);
         $rows = $summaryData['rows'];
 
         $timestamp = date('Y_m_d_His');
@@ -198,18 +257,7 @@ class ChecklistSummaryReportController extends Controller
 
     protected function exportBranchSummary(array $rows, string $filename)
     {
-        $branchMap = [];
-        foreach ($rows as $row) {
-            $branchName = $row['branch'] ?: 'Unassigned';
-            $branchMap[$branchName][] = $row;
-        }
-
-        $summary = [];
-        foreach ($branchMap as $bName => $emps) {
-            $summary[] = $this->aggregateGroup($bName, $emps);
-        }
-
-        usort($summary, fn($a, $b) => strcmp($a['name'], $b['name']));
+        $summary = $this->buildGroupedSummary($rows, 'branch', true);
 
         return response()->stream(function () use ($summary) {
             $file = fopen('php://output', 'w');
@@ -250,18 +298,7 @@ class ChecklistSummaryReportController extends Controller
 
     protected function exportDepartmentSummary(array $rows, string $filename)
     {
-        $deptMap = [];
-        foreach ($rows as $row) {
-            $deptName = $row['department'] ?: 'Unassigned';
-            $deptMap[$deptName][] = $row;
-        }
-
-        $summary = [];
-        foreach ($deptMap as $dName => $emps) {
-            $summary[] = $this->aggregateGroup($dName, $emps);
-        }
-
-        usort($summary, fn($a, $b) => strcmp($a['name'], $b['name']));
+        $summary = $this->buildGroupedSummary($rows, 'department', true);
 
         return response()->stream(function () use ($summary) {
             $file = fopen('php://output', 'w');
@@ -302,27 +339,7 @@ class ChecklistSummaryReportController extends Controller
 
     protected function exportBranchDepartmentSummary(array $rows, string $filename)
     {
-        $groupMap = [];
-        foreach ($rows as $row) {
-            $bName = $row['branch'] ?: 'Unassigned';
-            $dName = $row['department'] ?: 'Unassigned';
-            $key = "{$bName}|||{$dName}";
-            $groupMap[$key][] = $row;
-        }
-
-        $summary = [];
-        foreach ($groupMap as $key => $emps) {
-            [$bName, $dName] = explode('|||', $key, 2);
-            $agg = $this->aggregateGroup($bName, $emps);
-            $agg['department'] = $dName;
-            $summary[] = $agg;
-        }
-
-        usort($summary, function ($a, $b) {
-            $cmp = strcmp($a['name'], $b['name']);
-            if ($cmp !== 0) return $cmp;
-            return strcmp($a['department'], $b['department']);
-        });
+        $summary = $this->buildBranchDepartmentSummary($rows, true);
 
         return response()->stream(function () use ($summary) {
             $file = fopen('php://output', 'w');
@@ -363,7 +380,120 @@ class ChecklistSummaryReportController extends Controller
         }, 200, $this->csvHeaders($filename));
     }
 
-    protected function aggregateGroup(string $name, array $emps): array
+    protected function getFiscalData(): array
+    {
+        $fiscalYears = Cache::remember('dashboard_fiscal_years', 3600, function () {
+            return FiscalYear::select('id', 'name', 'gregorian_start_date', 'gregorian_end_date')
+                ->orderBy('gregorian_start_date', 'desc')
+                ->get();
+        });
+
+        $fiscalMonths = Cache::remember('dashboard_fiscal_months', 3600, function () {
+            return FiscalMonth::select('id', 'fiscal_year_id', 'name', 'gregorian_start_date', 'gregorian_end_date')
+                ->orderBy('gregorian_start_date', 'asc')
+                ->get();
+        });
+
+        $now = now();
+        $currentMonth = $fiscalMonths->first(function ($m) use ($now) {
+            return $m->gregorian_start_date && $m->gregorian_end_date
+                && $now->between(Carbon::parse($m->gregorian_start_date)->startOfDay(), Carbon::parse($m->gregorian_end_date)->endOfDay());
+        });
+
+        $currentYear = $fiscalYears->first(function ($y) use ($now) {
+            return $y->gregorian_start_date && $y->gregorian_end_date
+                && $now->between(Carbon::parse($y->gregorian_start_date)->startOfDay(), Carbon::parse($y->gregorian_end_date)->endOfDay());
+        });
+
+        return [$fiscalYears, $fiscalMonths, $currentYear, $currentMonth];
+    }
+
+    protected function getCachedSummary(array $filters): array
+    {
+        $ver = Cache::get('checklist_summary_ver', 3);
+        $cacheKey = "checklist_summary_emp_hist_v1_{$ver}_" . md5(json_encode($filters));
+
+        return Cache::remember($cacheKey, 300, function () use ($filters) {
+            return $this->scoringService->getEmployeeChecklistSummary($filters);
+        });
+    }
+
+    protected function getCachedSubmissionRows(array $filters): array
+    {
+        $ver = Cache::get('checklist_summary_ver', 3);
+        $cacheKey = "checklist_summary_submissions_emp_hist_v1_{$ver}_" . md5(json_encode($filters));
+
+        return Cache::remember($cacheKey, 300, function () use ($filters) {
+            return $this->scoringService->getEmployeeChecklistSubmissionRows($filters);
+        });
+    }
+
+    protected function buildGroupedSummary(array $rows, string $groupKey, bool $formattedForCsv): array
+    {
+        $groupMap = [];
+        foreach ($rows as $row) {
+            $name = ($row[$groupKey] ?? '') ?: 'Unassigned';
+            $groupMap[$name][] = $row;
+        }
+
+        $summary = [];
+        foreach ($groupMap as $name => $emps) {
+            $agg = $this->aggregateGroup($name, $emps, $formattedForCsv);
+            if (!$formattedForCsv && $groupKey === 'branch') {
+                $agg['branch_id'] = $emps[0]['branch_id'] ?? null;
+                $agg['branch'] = $name;
+                unset($agg['name']);
+            } elseif (!$formattedForCsv && $groupKey === 'department') {
+                $agg['department_id'] = $emps[0]['department_id'] ?? null;
+                $agg['department'] = $name;
+                unset($agg['name']);
+            }
+            $summary[] = $agg;
+        }
+
+        $sortField = $formattedForCsv ? 'name' : $groupKey;
+        usort($summary, fn($a, $b) => strcmp((string) $a[$sortField], (string) $b[$sortField]));
+
+        return $summary;
+    }
+
+    protected function buildBranchDepartmentSummary(array $rows, bool $formattedForCsv): array
+    {
+        $groupMap = [];
+        foreach ($rows as $row) {
+            $bName = ($row['branch'] ?? '') ?: 'Unassigned';
+            $dName = ($row['department'] ?? '') ?: 'Unassigned';
+            $key = "{$bName}|||{$dName}";
+            $groupMap[$key][] = $row;
+        }
+
+        $summary = [];
+        foreach ($groupMap as $key => $emps) {
+            [$bName, $dName] = explode('|||', $key, 2);
+            $agg = $this->aggregateGroup($bName, $emps, $formattedForCsv);
+            if ($formattedForCsv) {
+                $agg['department'] = $dName;
+            } else {
+                $agg['branch_id'] = $emps[0]['branch_id'] ?? null;
+                $agg['branch'] = $bName;
+                $agg['department_id'] = $emps[0]['department_id'] ?? null;
+                $agg['department'] = $dName;
+                unset($agg['name']);
+            }
+            $summary[] = $agg;
+        }
+
+        $branchField = $formattedForCsv ? 'name' : 'branch';
+        usort($summary, function ($a, $b) use ($branchField) {
+            $cmp = strcmp((string) $a[$branchField], (string) $b[$branchField]);
+            if ($cmp !== 0) return $cmp;
+            return strcmp((string) $a['department'], (string) $b['department']);
+        });
+
+        return $summary;
+    }
+
+    protected function aggregateGroup(string $name, array $emps, bool $formattedForCsv = true): array
     {
         $total = count($emps);
         $both = 0;
@@ -437,20 +567,23 @@ class ChecklistSummaryReportController extends Controller
         $overallInsp = $avgInspCount > 0 ? round($avgInspSum / $avgInspCount, 1) : null;
         $overallQa = $avgQaCount > 0 ? round($avgQaSum / $avgQaCount, 1) : null;
 
+        $completionRate = $total > 0 ? round(($both / $total) * 100, 1) : 0.0;
+        $fmt = fn (?float $val) => $formattedForCsv ? ($val !== null ? $val . '%' : '—') : $val;
+
         return [
             'name' => $name,
             'total_employees' => $total,
             'both_completed' => $both,
-            'completion_rate' => $total > 0 ? round(($both / $total) * 100, 1) . '%' : '0%',
-            'avg_type_1' => $avg1 !== null ? $avg1 . '%' : '—',
-            'avg_type_2' => $avg2 !== null ? $avg2 . '%' : '—',
-            'overall_avg' => $overall !== null ? $overall . '%' : '—',
-            'avg_type_1_inspector' => $avg1Insp !== null ? $avg1Insp . '%' : '—',
-            'avg_type_1_qa' => $avg1Qa !== null ? $avg1Qa . '%' : '—',
-            'avg_type_2_inspector' => $avg2Insp !== null ? $avg2Insp . '%' : '—',
-            'avg_type_2_qa' => $avg2Qa !== null ? $avg2Qa . '%' : '—',
-            'overall_avg_inspector' => $overallInsp !== null ? $overallInsp . '%' : '—',
-            'overall_avg_qa' => $overallQa !== null ? $overallQa . '%' : '—',
+            'completion_rate' => $formattedForCsv ? $completionRate . '%' : $completionRate,
+            'avg_type_1' => $fmt($avg1),
+            'avg_type_2' => $fmt($avg2),
+            'overall_avg' => $fmt($overall),
+            'avg_type_1_inspector' => $fmt($avg1Insp),
+            'avg_type_1_qa' => $fmt($avg1Qa),
+            'avg_type_2_inspector' => $fmt($avg2Insp),
+            'avg_type_2_qa' => $fmt($avg2Qa),
+            'overall_avg_inspector' => $fmt($overallInsp),
+            'overall_avg_qa' => $fmt($overallQa),
         ];
     }
 

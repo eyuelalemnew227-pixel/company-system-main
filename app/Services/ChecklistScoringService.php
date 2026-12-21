@@ -10,14 +10,103 @@ use App\Models\FiscalYear;
 use App\Models\FormSubmission;
 use Carbon\Carbon;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 class ChecklistScoringService
 {
     /**
+     * Load emp_history grouped by normalized emp_code for fast in-memory SCD Type 2 lookups.
+     * Rows are ordered newest-first by valid_from (then is_current) for clean boundary tie-breaking.
+     */
+    protected function loadEmployeeHistoryByCode(): array
+    {
+        if (!Schema::hasTable('emp_history')) {
+            return [];
+        }
+
+        $rows = DB::table('emp_history')
+            ->select([
+                'emp_code',
+                'branch_id',
+                'branch_name',
+                'department_id',
+                'department_name',
+                'valid_from',
+                'valid_to',
+                'is_current',
+            ])
+            ->whereNotNull('emp_code')
+            ->whereRaw("TRIM(emp_code) != ''")
+            ->orderByDesc('valid_from')
+            ->orderByDesc('is_current')
+            ->get();
+
+        $byCode = [];
+        foreach ($rows as $row) {
+            $code = mb_strtoupper(trim((string) $row->emp_code));
+            if ($code === '') {
+                continue;
+            }
+            $byCode[$code][] = [
+                'branch_id' => !empty($row->branch_id) ? (int) $row->branch_id : null,
+                'branch_name' => $row->branch_name !== null ? trim((string) $row->branch_name) : null,
+                'department_id' => !empty($row->department_id) ? (int) $row->department_id : null,
+                'department_name' => $row->department_name !== null ? trim((string) $row->department_name) : null,
+                'valid_from' => $row->valid_from ? substr((string) $row->valid_from, 0, 10) : null,
+                'valid_to' => $row->valid_to ? substr((string) $row->valid_to, 0, 10) : null,
+            ];
+        }
+
+        return $byCode;
+    }
+
+    /**
+     * Resolve an employee's branch and department as of a given submission date (Y-m-d)
+     * using half-open [valid_from, valid_to) intervals from emp_history, with fallback to employees.
+     */
+    protected function resolveEmployeeAssignmentAtDate($emp, ?string $submissionDate, array $historyByCode): array
+    {
+        $branchId = $emp && !empty($emp->branch_id) ? (int) $emp->branch_id : null;
+        $branchName = null;
+        $deptId = $emp && !empty($emp->department_id) ? (int) $emp->department_id : null;
+        $deptName = null;
+
+        if ($emp && $submissionDate && !empty($historyByCode) && $emp->employee_code !== null) {
+            $code = mb_strtoupper(trim((string) $emp->employee_code));
+            if ($code !== '' && isset($historyByCode[$code])) {
+                foreach ($historyByCode[$code] as $hist) {
+                    $from = $hist['valid_from'];
+                    $to = $hist['valid_to'];
+                    if ($from !== null && $from <= $submissionDate && ($to === null || $submissionDate < $to)) {
+                        if ($hist['branch_id'] !== null) {
+                            $branchId = $hist['branch_id'];
+                            $branchName = $hist['branch_name'];
+                        }
+                        if ($hist['department_id'] !== null) {
+                            $deptId = $hist['department_id'];
+                            $deptName = $hist['department_name'];
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+
+        return [
+            'branch_id' => $branchId,
+            'branch_name' => $branchName,
+            'department_id' => $deptId,
+            'department_name' => $deptName,
+        ];
+    }
+
+    /**
      * Calculate employee scores for a single submission.
      */
-    public function calculateEmployeeScores(FormSubmission $submission, $employeesCollection): FormSubmission
+    public function calculateEmployeeScores(FormSubmission $submission, $employeesCollection, array $historyByCode = []): FormSubmission
     {
+        $submissionDate = $submission->created_at ? Carbon::parse($submission->created_at)->toDateString() : null;
         $rosterAnswer = $submission->answers->first(function ($a) {
             return ($a->question?->inputType?->type_identifier ?? '') === 'employee_attendance_roster';
         });
@@ -37,12 +126,13 @@ class ChecklistScoringService
                 ? ($employeesCollection[(int)$empId] ?? $employeesCollection[(string)$empId] ?? null)
                 : ($employeesCollection->get((int)$empId) ?? $employeesCollection->get((string)$empId) ?? $employeesCollection->firstWhere('id', (int) $empId));
             if ($emp) {
+                $assignment = $this->resolveEmployeeAssignmentAtDate($emp, $submissionDate, $historyByCode);
                 $employeeScoresMatrix[(string) $empId] = [
                     'id' => $emp->id,
                     'name' => trim($emp->first_name . ' ' . $emp->last_name) ?: ($emp->employee_code ?? "Employee #{$emp->id}"),
                     'employee_code' => $emp->employee_code,
-                    'department_id' => $emp->department_id,
-                    'branch_id' => $emp->branch_id,
+                    'department_id' => $assignment['department_id'],
+                    'branch_id' => $assignment['branch_id'],
                     'total_points' => 0,
                     'earned_points' => 0,
                     'percentage' => null,
@@ -262,7 +352,7 @@ class ChecklistScoringService
     /**
      * Attach single subject score if employee_lookup was used without roster.
      */
-    public function attachLookupSubjectScore(FormSubmission $submission, $employeesCollection): void
+    public function attachLookupSubjectScore(FormSubmission $submission, $employeesCollection, array $historyByCode = []): void
     {
         if (!empty($submission->employee_scores)) {
             return;
@@ -288,10 +378,13 @@ class ChecklistScoringService
             return;
         }
 
+        $submissionDate = $submission->created_at ? Carbon::parse($submission->created_at)->toDateString() : null;
+        $assignment = $this->resolveEmployeeAssignmentAtDate($employee, $submissionDate, $historyByCode);
+
         $totalPoints = 0;
         $earnedPoints = 0;
         $empIdStr = (string) $employee->id;
-        $empDeptIdStr = (string) $employee->department_id;
+        $empDeptIdStr = (string) ($assignment['department_id'] ?? '');
         $empSectionScores = [];
         $sectionsById = $submission->formVersion?->sections?->keyBy('id') ?? collect();
 
@@ -430,8 +523,8 @@ class ChecklistScoringService
             'id' => $employee->id,
             'name' => trim($employee->first_name . ' ' . $employee->last_name) ?: ($employee->employee_code ?? "Employee #{$employee->id}"),
             'employee_code' => $employee->employee_code,
-            'department_id' => $employee->department_id,
-            'branch_id' => $employee->branch_id,
+            'department_id' => $assignment['department_id'],
+            'branch_id' => $assignment['branch_id'],
             'total_points' => $totalPoints,
             'earned_points' => $earnedPoints,
             'percentage' => $pct,
@@ -439,18 +532,12 @@ class ChecklistScoringService
     }
 
     /**
-     * Get the aggregated employee checklist summary for dashboard.
+     * Build the base FormSubmission query for checklist summary & submission detail reports.
      */
-    public function getEmployeeChecklistSummary(array $filters = []): array
+    protected function buildChecklistSubmissionsQuery(array $filters = [])
     {
-        @ini_set('memory_limit', '512M');
-
         $fiscalYearId = $filters['fiscal_year_id'] ?? null;
         $fiscalMonthId = $filters['fiscal_month_id'] ?? null;
-        $branchIdFilter = $filters['branch_id'] ?? null;
-        $deptIdFilter = $filters['department_id'] ?? null;
-        $completionFilter = $filters['completion_status'] ?? 'all';
-        $search = trim($filters['search'] ?? '');
         $startDate = !empty($filters['start_date']) ? $filters['start_date'] : null;
         $endDate = !empty($filters['end_date']) ? $filters['end_date'] : null;
 
@@ -502,251 +589,406 @@ class ChecklistScoringService
             }
         }
 
-        $employees = Employee::get(['id', 'first_name', 'last_name', 'employee_code', 'department_id', 'branch_id'])->keyBy('id');
-        $branches = Branch::pluck('name', 'id')->toArray();
-        $departments = Department::pluck('name', 'id')->toArray();
-
-        $employeeMap = [];
-
-        $query->with([
+        return $query->with([
+            'user:id,name',
+            'qaManager:id,name',
             'formVersion.form:id,title,form_type',
             'answers.question.inputType:id,type_identifier',
             'answers.question.section:id,form_version_id,weight',
             'answers.question.choices:id,form_question_id,value,label',
-        ])->chunkById(50, function ($submissions) use (&$employeeMap, $employees, $branches, $departments) {
-            foreach ($submissions as $sub) {
-                $formType = (string) ($sub->formVersion?->form?->form_type ?? '');
-                if ($formType !== '1' && $formType !== '2') {
-                    continue;
-                }
-                $isQa = (bool) ($sub->is_qa_manager ?? false);
+        ]);
+    }
 
-            // Extract branch lookup from submission if employee has no branch
-            $branchLookup = $sub->answers->first(function ($a) {
-                return ($a->question?->inputType?->type_identifier ?? '') === 'branch_lookup' && is_numeric($a->value_text);
+    /**
+     * Extract normalized per-employee score entries for a single submission.
+     */
+    protected function extractSubmissionEmployeeEntries(
+        FormSubmission $sub,
+        Collection $employees,
+        array $branches,
+        array $departments,
+        array $historyByCode = []
+    ): array {
+        $formType = (string) ($sub->formVersion?->form?->form_type ?? '');
+        if ($formType !== '1' && $formType !== '2') {
+            return [];
+        }
+
+        $submissionDate = $sub->created_at ? Carbon::parse($sub->created_at)->toDateString() : null;
+        $isQa = (bool) ($sub->is_qa_manager ?? false);
+        $branchLookup = $sub->answers->first(function ($a) {
+            return ($a->question?->inputType?->type_identifier ?? '') === 'branch_lookup' && is_numeric($a->value_text);
+        });
+        $subBranchId = $branchLookup ? (int) $branchLookup->value_text : null;
+        $entries = [];
+
+        if ($formType === '1') {
+            $empStats = [];
+            $rosterAnswer = $sub->answers->first(function ($a) {
+                return ($a->question?->inputType?->type_identifier ?? '') === 'employee_attendance_roster';
             });
-            $subBranchId = $branchLookup ? (int) $branchLookup->value_text : null;
-
-            if ($formType === '1') {
-                // Form 1 calculation: score strictly based on targeted_employees column in form_submission_answers
-                $empStats = [];
-                $rosterAnswer = $sub->answers->first(function ($a) {
-                    return ($a->question?->inputType?->type_identifier ?? '') === 'employee_attendance_roster';
+            $presentIds = [];
+            if ($rosterAnswer && $rosterAnswer->value_text) {
+                $decodedRoster = json_decode($rosterAnswer->value_text, true);
+                if (is_array($decodedRoster)) {
+                    $presentIds = $decodedRoster;
+                }
+            }
+            if (empty($presentIds)) {
+                $lookupAnswer = $sub->answers->first(function ($a) {
+                    return ($a->question?->inputType?->type_identifier ?? '') === 'employee_lookup' && is_numeric($a->value_text);
                 });
-                $presentIds = [];
-                if ($rosterAnswer && $rosterAnswer->value_text) {
-                    $decodedRoster = json_decode($rosterAnswer->value_text, true);
-                    if (is_array($decodedRoster)) {
-                        $presentIds = $decodedRoster;
-                    }
+                if ($lookupAnswer) {
+                    $presentIds = [(string) $lookupAnswer->value_text];
                 }
-                if (empty($presentIds)) {
-                    $lookupAnswer = $sub->answers->first(function ($a) {
-                        return ($a->question?->inputType?->type_identifier ?? '') === 'employee_lookup' && is_numeric($a->value_text);
-                    });
-                    if ($lookupAnswer) {
-                        $presentIds = [(string) $lookupAnswer->value_text];
-                    }
+            }
+
+            foreach ($sub->answers as $ans) {
+                $targets = $ans->targeted_employees;
+                if (is_string($targets)) {
+                    $targets = json_decode($targets, true);
+                }
+                if (!is_array($targets)) {
+                    $targets = [];
                 }
 
-                foreach ($sub->answers as $ans) {
-                    $targets = $ans->targeted_employees;
-                    if (is_string($targets)) {
-                        $targets = json_decode($targets, true);
+                // Fallback to department_targets + roster if targeted_employees was empty
+                if (empty($targets) && !empty($presentIds)) {
+                    $deptTargets = $ans->question?->department_targets ?? [];
+                    if (is_string($deptTargets)) {
+                        $deptTargets = json_decode($deptTargets, true);
                     }
-                    if (!is_array($targets)) {
-                        $targets = [];
-                    }
-
-                    // Fallback to department_targets + roster if targeted_employees was empty
-                    if (empty($targets) && !empty($presentIds)) {
-                        $deptTargets = $ans->question?->department_targets ?? [];
-                        if (is_string($deptTargets)) {
-                            $deptTargets = json_decode($deptTargets, true);
+                    if (is_array($deptTargets) && !empty($deptTargets)) {
+                        $expandedDeptTargets = [];
+                        foreach ($deptTargets as $dT) {
+                            $expandedDeptTargets = array_merge($expandedDeptTargets, Department::getAliasedDepartmentIds($dT));
                         }
-                        if (is_array($deptTargets) && !empty($deptTargets)) {
-                            $expandedDeptTargets = [];
-                            foreach ($deptTargets as $dT) {
-                                $expandedDeptTargets = array_merge($expandedDeptTargets, Department::getAliasedDepartmentIds($dT));
-                            }
-                            $dSet = array_flip(array_map('strval', $expandedDeptTargets));
-                            foreach ($presentIds as $pId) {
-                                $pEmp = $employees->get((int) $pId) ?? $employees->get((string) $pId);
-                                if ($pEmp && isset($dSet[(string) $pEmp->department_id])) {
+                        $dSet = array_flip(array_map('strval', $expandedDeptTargets));
+                        foreach ($presentIds as $pId) {
+                            $pEmp = $employees->get((int) $pId) ?? $employees->get((string) $pId);
+                            if ($pEmp) {
+                                $pAssignment = $this->resolveEmployeeAssignmentAtDate($pEmp, $submissionDate, $historyByCode);
+                                if ($pAssignment['department_id'] !== null && isset($dSet[(string) $pAssignment['department_id']])) {
                                     $targets[] = (string) $pId;
                                 }
                             }
                         }
                     }
+                }
 
-                    if (empty($targets)) {
+                if (empty($targets)) {
+                    continue;
+                }
+
+                $val = trim((string) $ans->value_text);
+                $isYes = null;
+                if ($val === '1' || $val === 'አዎ') {
+                    $isYes = true;
+                } elseif ($val === '0' || $val === 'አይ') {
+                    $isYes = false;
+                }
+
+                // Only use value_text = 1 and value_text = 0. Exclude all other remarks/values.
+                if ($isYes === null) {
+                    continue;
+                }
+
+                $sec = $ans->question?->section;
+                $secId = $sec ? (int) $sec->id : 0;
+                $secWeight = ($sec && $sec->weight !== null && $sec->weight > 0) ? (float) $sec->weight : null;
+
+                foreach ($targets as $empIdStr) {
+                    $empIdNum = (int) $empIdStr;
+                    if (!$empIdNum) {
                         continue;
                     }
-
-                    $val = trim((string) $ans->value_text);
-                    $isYes = null;
-
-                    if ($val === '1' || $val === 'አዎ') {
-                        $isYes = true;
-                    } elseif ($val === '0' || $val === 'አይ') {
-                        $isYes = false;
+                    if (!isset($empStats[$empIdNum])) {
+                        $empStats[$empIdNum] = ['total' => 0, 'passed' => 0, 'sections' => []];
+                    }
+                    $empStats[$empIdNum]['total']++;
+                    if ($isYes) {
+                        $empStats[$empIdNum]['passed']++;
                     }
 
-                    // Only use value_text = 1 and value_text = 0. Exclude all other remarks/values.
-                    if ($isYes === null) {
-                        continue;
+                    if (!isset($empStats[$empIdNum]['sections'][$secId])) {
+                        $empStats[$empIdNum]['sections'][$secId] = ['weight' => $secWeight, 'total' => 0, 'passed' => 0];
                     }
+                    $empStats[$empIdNum]['sections'][$secId]['total']++;
+                    if ($isYes) {
+                        $empStats[$empIdNum]['sections'][$secId]['passed']++;
+                    }
+                }
+            }
 
-                    $sec = $ans->question?->section;
-                    $secId = $sec ? (int) $sec->id : 0;
-                    $secWeight = ($sec && $sec->weight !== null && $sec->weight > 0) ? (float) $sec->weight : null;
+            foreach ($empStats as $empIdNum => $st) {
+                if ($st['total'] === 0) {
+                    continue;
+                }
 
-                    foreach ($targets as $empIdStr) {
-                        $empIdNum = (int) $empIdStr;
-                        if (!$empIdNum) {
-                            continue;
-                        }
-                        if (!isset($empStats[$empIdNum])) {
-                            $empStats[$empIdNum] = ['total' => 0, 'passed' => 0, 'sections' => []];
-                        }
-                        $empStats[$empIdNum]['total']++;
-                        if ($isYes) {
-                            $empStats[$empIdNum]['passed']++;
-                        }
-
-                        if (!isset($empStats[$empIdNum]['sections'][$secId])) {
-                            $empStats[$empIdNum]['sections'][$secId] = ['weight' => $secWeight, 'total' => 0, 'passed' => 0];
-                        }
-                        $empStats[$empIdNum]['sections'][$secId]['total']++;
-                        if ($isYes) {
-                            $empStats[$empIdNum]['sections'][$secId]['passed']++;
-                        }
+                $hasCustomSectionWeights = false;
+                foreach ($st['sections'] ?? [] as $sData) {
+                    if ($sData['weight'] !== null && $sData['weight'] > 0) {
+                        $hasCustomSectionWeights = true;
+                        break;
                     }
                 }
 
-                foreach ($empStats as $empIdNum => $st) {
-                    if ($st['total'] === 0) {
-                        continue;
-                    }
-
-                    $hasCustomSectionWeights = false;
-                    foreach ($st['sections'] ?? [] as $sData) {
-                        if ($sData['weight'] !== null && $sData['weight'] > 0) {
-                            $hasCustomSectionWeights = true;
-                            break;
+                if ($hasCustomSectionWeights) {
+                    $empWeightedSum = 0;
+                    $empWeightTotal = 0;
+                    foreach ($st['sections'] as $sData) {
+                        if ($sData['total'] > 0 && $sData['weight'] !== null && (float) $sData['weight'] > 0) {
+                            $w = (float) $sData['weight'];
+                            $pct = ($sData['passed'] / $sData['total']) * 100;
+                            $empWeightedSum += $pct * $w;
+                            $empWeightTotal += $w;
                         }
                     }
-
-                    if ($hasCustomSectionWeights) {
-                        $empWeightedSum = 0;
-                        $empWeightTotal = 0;
-                        foreach ($st['sections'] as $sData) {
-                            if ($sData['total'] > 0 && $sData['weight'] !== null && (float) $sData['weight'] > 0) {
-                                $w = (float) $sData['weight'];
-                                $pct = ($sData['passed'] / $sData['total']) * 100;
-                                $empWeightedSum += $pct * $w;
-                                $empWeightTotal += $w;
-                            }
-                        }
-                        if ($empWeightTotal > 0) {
-                            $pct = round($empWeightedSum / $empWeightTotal, 1);
-                            $passedPoints = round(($pct / 100) * $empWeightTotal, 2);
-                            $totalPoints = round($empWeightTotal, 2);
-                        } else {
-                            $pct = round(($st['passed'] / $st['total']) * 100, 1);
-                            $passedPoints = $st['passed'];
-                            $totalPoints = $st['total'];
-                        }
+                    if ($empWeightTotal > 0) {
+                        $pct = round($empWeightedSum / $empWeightTotal, 1);
+                        $passedPoints = round(($pct / 100) * $empWeightTotal, 2);
+                        $totalPoints = round($empWeightTotal, 2);
                     } else {
                         $pct = round(($st['passed'] / $st['total']) * 100, 1);
                         $passedPoints = $st['passed'];
                         $totalPoints = $st['total'];
                     }
-
-                    $emp = $employees->get($empIdNum) ?? $employees->get((string) $empIdNum);
-                    $branchId = $emp?->branch_id ?? $subBranchId;
-                    $deptId = $emp?->department_id;
-                    $deptName = $deptId && isset($departments[$deptId]) ? $departments[$deptId] : '—';
-
-                    if (!isset($employeeMap[$empIdNum])) {
-                        $employeeMap[$empIdNum] = [
-                            'employee_id' => $empIdNum,
-                            'employee_name' => $emp ? trim($emp->first_name . ' ' . $emp->last_name) : "Employee #{$empIdNum}",
-                            'employee_code' => $emp?->employee_code,
-                            'branch_id' => $branchId,
-                            'branch_name' => $branchId && isset($branches[$branchId]) ? $branches[$branchId] : '—',
-                            'department_id' => $deptId,
-                            'department_name' => $deptName,
-                            'type_1_total' => 0,
-                            'type_1_passed' => 0,
-                            'type_1_count' => 0,
-                            'type_1_inspector_total' => 0,
-                            'type_1_inspector_passed' => 0,
-                            'type_1_inspector_count' => 0,
-                            'type_1_qa_total' => 0,
-                            'type_1_qa_passed' => 0,
-                            'type_1_qa_count' => 0,
-                            'type_2_total' => 0,
-                            'type_2_passed' => 0,
-                            'type_2_count' => 0,
-                            'type_2_inspector_total' => 0,
-                            'type_2_inspector_passed' => 0,
-                            'type_2_inspector_count' => 0,
-                            'type_2_qa_total' => 0,
-                            'type_2_qa_passed' => 0,
-                            'type_2_qa_count' => 0,
-                        ];
-                    }
-
-                    if ($branchId && (!$employeeMap[$empIdNum]['branch_id'] || $employeeMap[$empIdNum]['branch_name'] === '—')) {
-                        $employeeMap[$empIdNum]['branch_id'] = $branchId;
-                        $employeeMap[$empIdNum]['branch_name'] = $branches[$branchId] ?? '—';
-                    }
-
-                    if ($deptId && (!$employeeMap[$empIdNum]['department_id'] || $employeeMap[$empIdNum]['department_name'] === '—')) {
-                        $employeeMap[$empIdNum]['department_id'] = $deptId;
-                        $employeeMap[$empIdNum]['department_name'] = $departments[$deptId] ?? '—';
-                    }
-
-                    $employeeMap[$empIdNum]['type_1_total'] += $totalPoints;
-                    $employeeMap[$empIdNum]['type_1_passed'] += $passedPoints;
-                    $employeeMap[$empIdNum]['type_1_count']++;
-
-                    if ($isQa) {
-                        $employeeMap[$empIdNum]['type_1_qa_total'] += $totalPoints;
-                        $employeeMap[$empIdNum]['type_1_qa_passed'] += $passedPoints;
-                        $employeeMap[$empIdNum]['type_1_qa_count']++;
-                    } else {
-                        $employeeMap[$empIdNum]['type_1_inspector_total'] += $totalPoints;
-                        $employeeMap[$empIdNum]['type_1_inspector_passed'] += $passedPoints;
-                        $employeeMap[$empIdNum]['type_1_inspector_count']++;
-                    }
+                } else {
+                    $pct = round(($st['passed'] / $st['total']) * 100, 1);
+                    $passedPoints = $st['passed'];
+                    $totalPoints = $st['total'];
                 }
-            } elseif ($formType === '2') {
-                // Form 2 calculation: standard form scoring using subject lookup or roster
-                $this->calculateEmployeeScores($sub, $employees);
-                $this->attachLookupSubjectScore($sub, $employees);
 
-                foreach ($sub->employee_scores ?? [] as $scoreData) {
-                    $empId = $scoreData['id'] ?? null;
-                    if (!$empId || $scoreData['percentage'] === null) {
+                $emp = $employees->get($empIdNum) ?? $employees->get((string) $empIdNum);
+                $assignment = $this->resolveEmployeeAssignmentAtDate($emp, $submissionDate, $historyByCode);
+                $branchId = $assignment['branch_id'] ?? $subBranchId;
+                $deptId = $assignment['department_id'];
+                $branchName = $branchId && isset($branches[$branchId])
+                    ? $branches[$branchId]
+                    : ($assignment['branch_name'] ?: '—');
+                $deptName = $deptId && isset($departments[$deptId])
+                    ? $departments[$deptId]
+                    : ($assignment['department_name'] ?: '—');
+
+                $entries[] = [
+                    'employee_id' => $empIdNum,
+                    'employee_name' => $emp ? trim($emp->first_name . ' ' . $emp->last_name) : "Employee #{$empIdNum}",
+                    'employee_code' => $emp?->employee_code,
+                    'branch_id' => $branchId,
+                    'branch_name' => $branchName,
+                    'department_id' => $deptId,
+                    'department_name' => $deptName,
+                    'form_type' => '1',
+                    'is_qa' => $isQa,
+                    'earned_points' => $passedPoints,
+                    'total_points' => $totalPoints,
+                    'score' => $pct,
+                ];
+            }
+        } elseif ($formType === '2') {
+            $this->calculateEmployeeScores($sub, $employees, $historyByCode);
+            $this->attachLookupSubjectScore($sub, $employees, $historyByCode);
+
+            foreach ($sub->employee_scores ?? [] as $scoreData) {
+                $empId = $scoreData['id'] ?? null;
+                if (!$empId || $scoreData['percentage'] === null) {
+                    continue;
+                }
+
+                $emp = $employees->get($empId) ?? $employees->get((string) $empId);
+                $assignment = $this->resolveEmployeeAssignmentAtDate($emp, $submissionDate, $historyByCode);
+                $branchId = $assignment['branch_id'] ?? $scoreData['branch_id'] ?? $subBranchId;
+                $deptId = $assignment['department_id'] ?? $scoreData['department_id'] ?? null;
+                $branchName = $branchId && isset($branches[$branchId])
+                    ? $branches[$branchId]
+                    : ($assignment['branch_name'] ?: '—');
+                $deptName = $deptId && isset($departments[$deptId])
+                    ? $departments[$deptId]
+                    : ($assignment['department_name'] ?: '—');
+
+                $entries[] = [
+                    'employee_id' => $empId,
+                    'employee_name' => $scoreData['name'],
+                    'employee_code' => $scoreData['employee_code'] ?? null,
+                    'branch_id' => $branchId,
+                    'branch_name' => $branchName,
+                    'department_id' => $deptId,
+                    'department_name' => $deptName,
+                    'form_type' => '2',
+                    'is_qa' => $isQa,
+                    'earned_points' => $scoreData['earned_points'] ?? 0,
+                    'total_points' => $scoreData['total_points'] ?? 0,
+                    'score' => round((float) $scoreData['percentage'], 1),
+                ];
+            }
+        }
+
+        return $entries;
+    }
+
+    /**
+     * Check whether an employee/submission entry matches branch, department, and search filters.
+     */
+    protected function matchesChecklistFilters(array $entry, array $filters): bool
+    {
+        $branchIdFilter = $filters['branch_id'] ?? null;
+        if ($branchIdFilter && $branchIdFilter !== 'all' && (string) ($entry['branch_id'] ?? '') !== (string) $branchIdFilter) {
+            return false;
+        }
+
+        $deptIdFilter = $filters['department_id'] ?? null;
+        if ($deptIdFilter && $deptIdFilter !== 'all') {
+            $allowedDeptIds = array_map('strval', Department::getAliasedDepartmentIds($deptIdFilter));
+            if (!in_array((string) ($entry['department_id'] ?? ''), $allowedDeptIds, true)) {
+                return false;
+            }
+        }
+
+        $search = trim($filters['search'] ?? '');
+        if ($search !== '') {
+            $term = mb_strtolower($search);
+            $matchesName = str_contains(mb_strtolower($entry['employee_name'] ?? ''), $term);
+            $matchesBranch = str_contains(mb_strtolower($entry['branch_name'] ?? ''), $term);
+            $matchesDept = !empty($entry['department_name']) ? str_contains(mb_strtolower($entry['department_name']), $term) : false;
+            $matchesCode = !empty($entry['employee_code']) ? str_contains(mb_strtolower($entry['employee_code']), $term) : false;
+            if (!$matchesName && !$matchesBranch && !$matchesDept && !$matchesCode) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Get per-submission dated employee checklist rows (for Power BI date slicers & trend filtering).
+     */
+    public function getEmployeeChecklistSubmissionRows(array $filters = []): array
+    {
+        @ini_set('memory_limit', '512M');
+
+        $employees = Employee::get(['id', 'first_name', 'last_name', 'employee_code', 'department_id', 'branch_id'])->keyBy('id');
+        $branches = Branch::pluck('name', 'id')->toArray();
+        $departments = Department::pluck('name', 'id')->toArray();
+        $historyByCode = $this->loadEmployeeHistoryByCode();
+        $fiscalYears = FiscalYear::select('id', 'name', 'gregorian_start_date', 'gregorian_end_date')->get();
+        $fiscalMonths = FiscalMonth::select('id', 'fiscal_year_id', 'name', 'gregorian_start_date', 'gregorian_end_date')->get();
+
+        $rows = [];
+
+        $this->buildChecklistSubmissionsQuery($filters)->chunkById(50, function ($submissions) use (
+            &$rows,
+            $employees,
+            $branches,
+            $departments,
+            $historyByCode,
+            $fiscalYears,
+            $fiscalMonths,
+            $filters
+        ) {
+            foreach ($submissions as $sub) {
+                $entries = $this->extractSubmissionEmployeeEntries($sub, $employees, $branches, $departments, $historyByCode);
+                if (empty($entries)) {
+                    continue;
+                }
+
+                $createdAt = $sub->created_at ? Carbon::parse($sub->created_at) : null;
+                $matchedYear = $createdAt ? $fiscalYears->first(function ($y) use ($createdAt) {
+                    return $y->gregorian_start_date && $y->gregorian_end_date
+                        && $createdAt->between(Carbon::parse($y->gregorian_start_date)->startOfDay(), Carbon::parse($y->gregorian_end_date)->endOfDay());
+                }) : null;
+                $matchedMonth = $createdAt ? $fiscalMonths->first(function ($m) use ($createdAt) {
+                    return $m->gregorian_start_date && $m->gregorian_end_date
+                        && $createdAt->between(Carbon::parse($m->gregorian_start_date)->startOfDay(), Carbon::parse($m->gregorian_end_date)->endOfDay());
+                }) : null;
+
+                $formTitle = $sub->formVersion?->form?->title;
+                $submittedBy = $sub->user?->name ?? 'Unknown User';
+                $inspectorName = $sub->is_qa_manager
+                    ? ($sub->qaManager?->name ?? $submittedBy)
+                    : $submittedBy;
+
+                foreach ($entries as $entry) {
+                    if (!$this->matchesChecklistFilters($entry, $filters)) {
                         continue;
                     }
 
-                    $emp = $employees->get($empId) ?? $employees->get((string) $empId);
-                    $branchId = $scoreData['branch_id'] ?? $emp?->branch_id ?? $subBranchId;
-                    $deptId = $emp?->department_id;
-                    $deptName = $deptId && isset($departments[$deptId]) ? $departments[$deptId] : '—';
+                    $rows[] = [
+                        'submission_id' => $sub->id,
+                        'submission_date' => $createdAt?->toDateString(),
+                        'submitted_at' => $createdAt?->toDateTimeString(),
+                        'fiscal_year_id' => $matchedYear?->id,
+                        'fiscal_year' => $matchedYear?->name,
+                        'fiscal_month_id' => $matchedMonth?->id,
+                        'fiscal_month' => $matchedMonth?->name,
+                        'form_type' => $entry['form_type'],
+                        'form_title' => $formTitle,
+                        'evaluator_role' => $entry['is_qa'] ? 'QA' : 'Inspector',
+                        'is_qa' => $entry['is_qa'],
+                        'inspector_name' => $inspectorName,
+                        'employee_id' => $entry['employee_id'],
+                        'employee_name' => $entry['employee_name'],
+                        'employee_code' => $entry['employee_code'],
+                        'branch_id' => $entry['branch_id'],
+                        'branch' => $entry['branch_name'],
+                        'department_id' => $entry['department_id'],
+                        'department' => $entry['department_name'],
+                        'earned_points' => $entry['earned_points'],
+                        'total_points' => $entry['total_points'],
+                        'score' => $entry['score'],
+                    ];
+                }
+            }
+        });
 
+        usort($rows, function ($a, $b) {
+            $cmpDate = strcmp((string) ($b['submission_date'] ?? ''), (string) ($a['submission_date'] ?? ''));
+            if ($cmpDate !== 0) {
+                return $cmpDate;
+            }
+            $cmpBranch = strcmp((string) $a['branch'], (string) $b['branch']);
+            if ($cmpBranch !== 0) {
+                return $cmpBranch;
+            }
+            return strcmp((string) $a['employee_name'], (string) $b['employee_name']);
+        });
+
+        return $rows;
+    }
+
+    /**
+     * Get the aggregated employee checklist summary for dashboard.
+     */
+    public function getEmployeeChecklistSummary(array $filters = []): array
+    {
+        @ini_set('memory_limit', '512M');
+
+        $completionFilter = $filters['completion_status'] ?? 'all';
+
+        $employees = Employee::get(['id', 'first_name', 'last_name', 'employee_code', 'department_id', 'branch_id'])->keyBy('id');
+        $branches = Branch::pluck('name', 'id')->toArray();
+        $departments = Department::pluck('name', 'id')->toArray();
+        $historyByCode = $this->loadEmployeeHistoryByCode();
+
+        $employeeMap = [];
+
+        $this->buildChecklistSubmissionsQuery($filters)->chunkById(50, function ($submissions) use (&$employeeMap, $employees, $branches, $departments, $historyByCode) {
+            foreach ($submissions as $sub) {
+                $subTimestamp = $sub->created_at ? Carbon::parse($sub->created_at)->getTimestamp() : 0;
+                $entries = $this->extractSubmissionEmployeeEntries($sub, $employees, $branches, $departments, $historyByCode);
+
+                foreach ($entries as $entry) {
+                    $empId = $entry['employee_id'];
                     if (!isset($employeeMap[$empId])) {
                         $employeeMap[$empId] = [
                             'employee_id' => $empId,
-                            'employee_name' => $scoreData['name'],
-                            'employee_code' => $scoreData['employee_code'] ?? null,
-                            'branch_id' => $branchId,
-                            'branch_name' => $branchId && isset($branches[$branchId]) ? $branches[$branchId] : '—',
-                            'department_id' => $deptId,
-                            'department_name' => $deptName,
+                            'employee_name' => $entry['employee_name'],
+                            'employee_code' => $entry['employee_code'],
+                            'branch_id' => $entry['branch_id'],
+                            'branch_name' => $entry['branch_name'],
+                            'department_id' => $entry['department_id'],
+                            'department_name' => $entry['department_name'],
+                            'last_branch_at' => $entry['branch_id'] ? $subTimestamp : -1,
+                            'last_dept_at' => $entry['department_id'] ? $subTimestamp : -1,
                             'type_1_total' => 0,
                             'type_1_passed' => 0,
                             'type_1_count' => 0,
@@ -768,35 +1010,32 @@ class ChecklistScoringService
                         ];
                     }
 
-                    if ($branchId && (!$employeeMap[$empId]['branch_id'] || $employeeMap[$empId]['branch_name'] === '—')) {
-                        $employeeMap[$empId]['branch_id'] = $branchId;
-                        $employeeMap[$empId]['branch_name'] = $branches[$branchId] ?? '—';
+                    if ($entry['branch_id'] && ($subTimestamp >= $employeeMap[$empId]['last_branch_at'] || !$employeeMap[$empId]['branch_id'] || $employeeMap[$empId]['branch_name'] === '—')) {
+                        $employeeMap[$empId]['branch_id'] = $entry['branch_id'];
+                        $employeeMap[$empId]['branch_name'] = $entry['branch_name'];
+                        $employeeMap[$empId]['last_branch_at'] = $subTimestamp;
                     }
 
-                    if ($deptId && (!$employeeMap[$empId]['department_id'] || $employeeMap[$empId]['department_name'] === '—')) {
-                        $employeeMap[$empId]['department_id'] = $deptId;
-                        $employeeMap[$empId]['department_name'] = $departments[$deptId] ?? '—';
+                    if ($entry['department_id'] && ($subTimestamp >= $employeeMap[$empId]['last_dept_at'] || !$employeeMap[$empId]['department_id'] || $employeeMap[$empId]['department_name'] === '—')) {
+                        $employeeMap[$empId]['department_id'] = $entry['department_id'];
+                        $employeeMap[$empId]['department_name'] = $entry['department_name'];
+                        $employeeMap[$empId]['last_dept_at'] = $subTimestamp;
                     }
 
-                    $totPoints = ($scoreData['total_points'] ?? 0);
-                    $earnPoints = ($scoreData['earned_points'] ?? 0);
+                    $prefix = $entry['form_type'] === '1' ? 'type_1' : 'type_2';
+                    $role = $entry['is_qa'] ? 'qa' : 'inspector';
+                    $totalPts = $entry['total_points'];
+                    $earnedPts = $entry['earned_points'];
 
-                    $employeeMap[$empId]['type_2_total'] += $totPoints;
-                    $employeeMap[$empId]['type_2_passed'] += $earnPoints;
-                    $employeeMap[$empId]['type_2_count']++;
+                    $employeeMap[$empId]["{$prefix}_total"] += $totalPts;
+                    $employeeMap[$empId]["{$prefix}_passed"] += $earnedPts;
+                    $employeeMap[$empId]["{$prefix}_count"]++;
 
-                    if ($isQa) {
-                        $employeeMap[$empId]['type_2_qa_total'] += $totPoints;
-                        $employeeMap[$empId]['type_2_qa_passed'] += $earnPoints;
-                        $employeeMap[$empId]['type_2_qa_count']++;
-                    } else {
-                        $employeeMap[$empId]['type_2_inspector_total'] += $totPoints;
-                        $employeeMap[$empId]['type_2_inspector_passed'] += $earnPoints;
-                        $employeeMap[$empId]['type_2_inspector_count']++;
-                    }
+                    $employeeMap[$empId]["{$prefix}_{$role}_total"] += $totalPts;
+                    $employeeMap[$empId]["{$prefix}_{$role}_passed"] += $earnedPts;
+                    $employeeMap[$empId]["{$prefix}_{$role}_count"]++;
                 }
             }
-        }
         });
 
         $rows = [];
@@ -881,29 +1120,9 @@ class ChecklistScoringService
                 continue;
             }
 
-            // Apply branch filter
-            if ($branchIdFilter && $branchIdFilter !== 'all' && (string) $data['branch_id'] !== (string) $branchIdFilter) {
+            // Apply branch, department, and search filters
+            if (!$this->matchesChecklistFilters($data, $filters)) {
                 continue;
-            }
-
-            // Apply department filter (supporting aliased departments such as duplicate Waiter)
-            if ($deptIdFilter && $deptIdFilter !== 'all') {
-                $allowedDeptIds = array_map('strval', Department::getAliasedDepartmentIds($deptIdFilter));
-                if (!in_array((string) ($data['department_id'] ?? ''), $allowedDeptIds, true)) {
-                    continue;
-                }
-            }
-
-            // Apply search filter (employee name, branch, or department)
-            if ($search !== '') {
-                $term = mb_strtolower($search);
-                $matchesName = str_contains(mb_strtolower($data['employee_name']), $term);
-                $matchesBranch = str_contains(mb_strtolower($data['branch_name']), $term);
-                $matchesDept = !empty($data['department_name']) ? str_contains(mb_strtolower($data['department_name']), $term) : false;
-                $matchesCode = $data['employee_code'] ? str_contains(mb_strtolower($data['employee_code']), $term) : false;
-                if (!$matchesName && !$matchesBranch && !$matchesDept && !$matchesCode) {
-                    continue;
-                }
             }
 
             if ($score1 !== null && $score2 !== null) {
@@ -999,11 +1218,6 @@ class ChecklistScoringService
             'avg_type_2_qa' => $totalScore2QaCount > 0 ? round($totalScore2QaSum / $totalScore2QaCount, 1) : null,
             'avg_inspector' => $totalAvgInspectorCount > 0 ? round($totalAvgInspectorSum / $totalAvgInspectorCount, 1) : null,
             'avg_qa' => $totalAvgQaCount > 0 ? round($totalAvgQaSum / $totalAvgQaCount, 1) : null,
-        ];
-
-        return [
-            'rows' => $rows,
-            'metrics' => $metrics,
         ];
 
         return [
