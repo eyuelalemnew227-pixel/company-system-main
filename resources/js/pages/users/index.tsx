@@ -5,6 +5,7 @@ import { Card, CardAction, CardContent, CardHeader, CardTitle } from '@/componen
 import { Input } from '@/components/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { SearchableSelect } from '@/components/ui/searchable-select';
 import { usePermission } from '@/hooks/user-permissions';
 import AppLayout from '@/layouts/app-layout';
 import { type BreadcrumbItem } from '@/types';
@@ -37,6 +38,12 @@ export default function Users({ users, branches, departments, roles, request }: 
         }
     }, [flash.message]);
 
+    const branchOptions = useMemo(() => {
+        return [...branches]
+            .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
+            .map((branch) => ({ id: branch.id, name: branch.name }));
+    }, [branches]);
+
     // Filter departments based on selected branch
     const filteredDepartments = useMemo(() => {
         if (selectedBranch === 'all') {
@@ -46,27 +53,39 @@ export default function Users({ users, branches, departments, roles, request }: 
         return branch && branch.departments ? branch.departments : departments;
     }, [selectedBranch, branches, departments]);
 
+    const departmentOptions = useMemo(() => {
+        return filteredDepartments
+            .map((dept: any) => {
+                const id = typeof dept === 'object' && dept !== null ? dept.id : dept;
+                const name = typeof dept === 'object' && dept !== null ? dept.name : String(dept);
+                return { id, name };
+            })
+            .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+    }, [filteredDepartments]);
+
     function handleBranchChange(value: string) {
-        setSelectedBranch(value);
+        const nextBranch = value || 'all';
+        setSelectedBranch(nextBranch);
         setSelectedDepartment('all');
         
         // Apply filter automatically
         const params: any = {};
         if (search) params.search = search;
-        if (value !== 'all') params.branch_id = value;
+        if (nextBranch !== 'all') params.branch_id = nextBranch;
         if (selectedRole !== 'all') params.role = selectedRole;
         if (selectedStatus !== 'all') params.status = selectedStatus;
         router.get('/users', params, { preserveState: true, replace: true });
     }
 
     function handleDepartmentChange(value: string) {
-        setSelectedDepartment(value);
+        const nextDepartment = value || 'all';
+        setSelectedDepartment(nextDepartment);
         
         // Apply filter automatically
         const params: any = {};
         if (search) params.search = search;
         if (selectedBranch !== 'all') params.branch_id = selectedBranch;
-        if (value !== 'all') params.department_id = value;
+        if (nextDepartment !== 'all') params.department_id = nextDepartment;
         if (selectedRole !== 'all') params.role = selectedRole;
         if (selectedStatus !== 'all') params.status = selectedStatus;
         router.get('/users', params, { preserveState: true, replace: true });
@@ -165,40 +184,33 @@ export default function Users({ users, branches, departments, roles, request }: 
                                 <Button type="submit" variant="outline">Search</Button>
                             </form>
                             <div className="flex gap-2">
-                                <Select value={selectedBranch} onValueChange={handleBranchChange}>
-                                    <SelectTrigger className="w-[200px]">
-                                        <SelectValue placeholder="Filter by Branch" />
-                                    </SelectTrigger>
-                                    <SelectContent>
-                                        <SelectItem value="all">All Branches</SelectItem>
-                                        {branches.map((branch) => (
-                                            <SelectItem key={branch.id} value={branch.id.toString()}>
-                                                {branch.name}
-                                            </SelectItem>
-                                        ))}
-                                    </SelectContent>
-                                </Select>
-                                <Select 
-                                    value={selectedDepartment} 
+                                <SearchableSelect
+                                    options={branchOptions}
+                                    value={selectedBranch}
+                                    onValueChange={handleBranchChange}
+                                    placeholder="Filter by Branch"
+                                    searchPlaceholder="Search branches..."
+                                    emptyText="No branch found."
+                                    allowAll
+                                    allLabel="All Branches"
+                                    allValue="all"
+                                    className="w-[200px]"
+                                    maxDisplay={branchOptions.length}
+                                />
+                                <SearchableSelect
+                                    options={departmentOptions}
+                                    value={selectedDepartment}
                                     onValueChange={handleDepartmentChange}
+                                    placeholder="Filter by Department"
+                                    searchPlaceholder="Search departments..."
+                                    emptyText="No department found."
+                                    allowAll
+                                    allLabel="All Departments"
+                                    allValue="all"
+                                    className="w-[200px]"
                                     disabled={selectedBranch === 'all'}
-                                >
-                                    <SelectTrigger className="w-[200px]">
-                                        <SelectValue placeholder="Filter by Department" />
-                                    </SelectTrigger>
-                                    <SelectContent>
-                                        <SelectItem value="all">All Departments</SelectItem>
-                                        {filteredDepartments.map((dept: any) => {
-                                            const id = typeof dept === 'object' && dept !== null ? dept.id : dept;
-                                            const name = typeof dept === 'object' && dept !== null ? dept.name : dept;
-                                            return (
-                                                <SelectItem key={id} value={String(id)}>
-                                                    {name}
-                                                </SelectItem>
-                                            );
-                                        })}
-                                    </SelectContent>
-                                </Select>
+                                    maxDisplay={departmentOptions.length}
+                                />
                                 <Select value={selectedRole} onValueChange={handleRoleChange}>
                                     <SelectTrigger className="w-[180px]">
                                         <SelectValue placeholder="Filter by Role" />
