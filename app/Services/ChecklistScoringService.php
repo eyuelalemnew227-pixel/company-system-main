@@ -25,17 +25,23 @@ class ChecklistScoringService
             return [];
         }
 
+        $useAdjustedDept = Schema::hasColumn('emp_history', 'adjusted_department_id');
+        $columns = [
+            'emp_code',
+            'branch_id',
+            'branch_name',
+            'department_id',
+            'department_name',
+            'valid_from',
+            'valid_to',
+            'is_current',
+        ];
+        if ($useAdjustedDept) {
+            $columns[] = 'adjusted_department_id';
+        }
+
         $rows = DB::table('emp_history')
-            ->select([
-                'emp_code',
-                'branch_id',
-                'branch_name',
-                'department_id',
-                'department_name',
-                'valid_from',
-                'valid_to',
-                'is_current',
-            ])
+            ->select($columns)
             ->whereNotNull('emp_code')
             ->whereRaw("TRIM(emp_code) != ''")
             ->orderByDesc('valid_from')
@@ -48,11 +54,20 @@ class ChecklistScoringService
             if ($code === '') {
                 continue;
             }
+            $rawDeptId = !empty($row->department_id) ? (int) $row->department_id : null;
+            $deptId = $useAdjustedDept
+                ? (!empty($row->adjusted_department_id) ? (int) $row->adjusted_department_id : null)
+                : $rawDeptId;
+            // Only keep emp_history.department_name when it matches the chosen department ID.
+            $deptName = ($deptId !== null && $deptId === $rawDeptId && $row->department_name !== null)
+                ? trim((string) $row->department_name)
+                : null;
+
             $byCode[$code][] = [
                 'branch_id' => !empty($row->branch_id) ? (int) $row->branch_id : null,
                 'branch_name' => $row->branch_name !== null ? trim((string) $row->branch_name) : null,
-                'department_id' => !empty($row->department_id) ? (int) $row->department_id : null,
-                'department_name' => $row->department_name !== null ? trim((string) $row->department_name) : null,
+                'department_id' => $deptId,
+                'department_name' => $deptName,
                 'valid_from' => $row->valid_from ? substr((string) $row->valid_from, 0, 10) : null,
                 'valid_to' => $row->valid_to ? substr((string) $row->valid_to, 0, 10) : null,
             ];

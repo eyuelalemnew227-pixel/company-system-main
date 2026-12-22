@@ -411,7 +411,7 @@ class ChecklistSummaryReportController extends Controller
     protected function getCachedSummary(array $filters): array
     {
         $ver = Cache::get('checklist_summary_ver', 3);
-        $cacheKey = "checklist_summary_emp_hist_v1_{$ver}_" . md5(json_encode($filters));
+        $cacheKey = "checklist_summary_emp_hist_v2_{$ver}_" . md5(json_encode($filters));
 
         return Cache::remember($cacheKey, 300, function () use ($filters) {
             return $this->scoringService->getEmployeeChecklistSummary($filters);
@@ -421,7 +421,7 @@ class ChecklistSummaryReportController extends Controller
     protected function getCachedSubmissionRows(array $filters): array
     {
         $ver = Cache::get('checklist_summary_ver', 3);
-        $cacheKey = "checklist_summary_submissions_emp_hist_v1_{$ver}_" . md5(json_encode($filters));
+        $cacheKey = "checklist_summary_submissions_emp_hist_v2_{$ver}_" . md5(json_encode($filters));
 
         return Cache::remember($cacheKey, 300, function () use ($filters) {
             return $this->scoringService->getEmployeeChecklistSubmissionRows($filters);
