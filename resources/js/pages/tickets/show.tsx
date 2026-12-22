@@ -520,7 +520,7 @@ export default function TicketShow() {
             ticket={ticket}
             currentAssignment={currentAssignment}
             activityLogs={activityLogs}
-            canRecord={Boolean(abilities.canRecordHiringAction)}
+            canRecord={Boolean(abilities.canRecordHiringAction) && !['ticket_approved', 'closed'].includes(ticket.status)}
             actionData={hiringActionData}
             setActionData={(key, value) => setHiringActionData(key, value)}
             onSubmit={submitHiringAction}
@@ -1483,6 +1483,11 @@ export default function TicketShow() {
                   onChange={(e) => setUpdateData('assigned_to', e.target.value)}
                 >
                   <option value="">Select staff member...</option>
+                  {currentAssignment?.assignee && !staffOptions.some((s) => s.id === currentAssignment.assignee?.id) && (
+                    <option value={currentAssignment.assignee.id} disabled>
+                      {currentAssignment.assignee.name}{currentAssignment.assignee.email ? ` (${currentAssignment.assignee.email})` : ''}
+                    </option>
+                  )}
                   {staffOptions.map((s) => (
                     <option key={s.id} value={s.id}>
                       {s.name} ({s.email})
@@ -1562,6 +1567,7 @@ function HiringTicketView({
 }) {
   const overviewItems: { label: string; value: React.ReactNode }[] = [
     { label: 'Branch', value: ticket.beneficiary_branch?.name ?? ticket.beneficiaryBranch?.name ?? '—' },
+    { label: 'Department', value: ticket.beneficiary_department?.name ?? ticket.beneficiaryDepartment?.name ?? '—' },
     { label: 'Position', value: ticket.title || '—' },
     { label: 'Experience', value: ticket.experience || '—' },
     {

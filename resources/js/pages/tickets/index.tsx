@@ -32,7 +32,7 @@ type Ticket = {
   main_category?: { name: string };
   sub_category?: { name: string };
   asset?: { name: string; bar_code?: string | null; article_code?: string | null } | null;
-  assignments?: { id: number; assigned_to: number; is_current: boolean; assignee?: { name: string } }[];
+  assignments?: { id: number; assigned_to: number; is_current: boolean; assignee?: { id?: number; name: string; email?: string } }[];
   allowed_statuses?: string[];
   can_assign?: boolean;
   created_at: string;
@@ -146,8 +146,8 @@ export default function TicketIndex() {
           description: isAssigning
             ? 'The ticket technician assignment has been updated to:'
             : isStatusChanging
-            ? 'The ticket status has been changed to:'
-            : 'Your case update has been recorded successfully.',
+              ? 'The ticket status has been changed to:'
+              : 'Your case update has been recorded successfully.',
           status: updateData.status || selectedTicket.status,
           assigneeName: assignedStaff ?? null,
         });
@@ -173,8 +173,8 @@ export default function TicketIndex() {
         description: isAssign
           ? 'The ticket technician assignment is now:'
           : isStatus
-          ? 'The ticket status has been changed to:'
-          : flash.message,
+            ? 'The ticket status has been changed to:'
+            : flash.message,
         status: selectedTicket?.status,
       });
     }
@@ -461,7 +461,7 @@ export default function TicketIndex() {
                     <TableHead className="font-bold text-slate-700">Department</TableHead>
                     <TableHead className="font-bold text-slate-700">Sub Category</TableHead>
                     <TableHead className="font-bold text-slate-700">Status</TableHead>
-                    <TableHead className="font-bold text-slate-700">Assigned Tech</TableHead>
+                    <TableHead className="font-bold text-slate-700">Assigned Staff</TableHead>
                     <TableHead className="font-bold text-slate-700">Priority</TableHead>
                     <TableHead className="font-bold text-slate-700 text-right">Created</TableHead>
                     <TableHead className="font-bold text-slate-700 text-right w-48">Actions</TableHead>
@@ -593,8 +593,9 @@ export default function TicketIndex() {
                   <Lock className="size-4 text-slate-400 shrink-0" />
                   <span className="font-semibold truncate">
                     {(() => {
-                      const currentAssignee = selectedTicket?.assignments?.find((a: any) => a.is_current)?.assigned_to;
-                      const staff = (options.assignableUsers ?? []).find((s: any) => String(s.id) === String(currentAssignee));
+                      const current = selectedTicket?.assignments?.find((a: any) => a.is_current);
+                      const staff = current?.assignee
+                        ?? (options.assignableUsers ?? []).find((s: any) => String(s.id) === String(current?.assigned_to));
                       return staff ? `${staff.name} ${staff.email ? `(${staff.email})` : ''}` : 'Unassigned (Manager assignment required)';
                     })()}
                   </span>
@@ -607,15 +608,26 @@ export default function TicketIndex() {
                 >
                   <option value="">Select staff member...</option>
                   {(() => {
+                    const current = selectedTicket?.assignments?.find((a: any) => a.is_current);
                     const deptStaff = (options.assignableUsers ?? []).filter((u: any) =>
                       !selectedTicket?.department_id || String(u.department_id) === String(selectedTicket.department_id)
                     );
                     const list = deptStaff.length > 0 ? deptStaff : (options.assignableUsers ?? []);
-                    return list.map((s: any) => (
-                      <option key={s.id} value={String(s.id)}>
-                        {s.name} ({s.email})
-                      </option>
-                    ));
+                    const currentMissing = current?.assigned_to && !list.some((s: any) => String(s.id) === String(current.assigned_to));
+                    return (
+                      <>
+                        {currentMissing && (
+                          <option value={String(current.assigned_to)} disabled>
+                            {current.assignee?.name ?? 'Current assignee'}{current.assignee?.email ? ` (${current.assignee.email})` : ''}
+                          </option>
+                        )}
+                        {list.map((s: any) => (
+                          <option key={s.id} value={String(s.id)}>
+                            {s.name} ({s.email})
+                          </option>
+                        ))}
+                      </>
+                    );
                   })()}
                 </select>
               )}

@@ -45,6 +45,15 @@ class Branch extends Model
         'is_pre_order_branch' => 'boolean',
     ];
 
+    public function isHeadOffice(): bool
+    {
+        if (strcasecmp((string) $this->branch_code, 'HO') === 0) {
+            return true;
+        }
+
+        return str_contains((string) $this->name, 'Head Office');
+    }
+
     public function departments()
     {
         return $this->belongsToMany(Department::class);

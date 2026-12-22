@@ -4,55 +4,13 @@ namespace App\Policies;
 
 use App\Models\Ticket;
 use App\Models\User;
+use App\Services\TicketVisibilityService;
 
 class TicketPolicy
 {
     public function view(User $user, Ticket $ticket): bool
     {
-        // 1. Super Admin or users with global view permission
-        if ($user->can('ticket.view.all') || $user->hasRole('Super Admin') || $user->hasRole('Ticket Super Admin')) {
-            return true;
-        }
-
-        // 2. Department Managers can view all tickets in their department
-        if ($user->isManagerOfDepartment($ticket->department_id)) {
-            return true;
-        }
-
-        // 3. Department view permission or operational ticket permissions for users in the target department
-        $userDeptId = $user->employee?->department_id ?? $user->department_id;
-        $hasDeptOperationalPermission = $user->can('ticket.view.department')
-            || $user->can('ticket.close')
-            || $user->can('ticket.approve')
-            || $user->can('ticket.reject')
-            || $user->can('ticket.assign')
-            || $user->can('ticket.status.update')
-            || $user->can('ticket.done')
-            || $user->can('ticket.escalate')
-            || $user->can('ticket.pending')
-            || $user->can('ticket.view.logs');
-
-        if ($hasDeptOperationalPermission && $userDeptId && (int) $userDeptId === (int) $ticket->department_id) {
-            return true;
-        }
-
-        // If user has ticket.close or ticket.approve without a department, allow viewing tickets they can act upon
-        if (!$userDeptId && ($user->can('ticket.close') || $user->can('ticket.approve'))) {
-            return true;
-        }
-
-        // 4. Requestor can view their own tickets or branch tickets
-        if ((int) $ticket->user_id === (int) $user->id) {
-            return true;
-        }
-
-        $userBranchId = $user->employee?->branch_id ?? $user->branch_id;
-        if ($ticket->requestor_branch_id && $userBranchId && (int) $ticket->requestor_branch_id === (int) $userBranchId) {
-            return true;
-        }
-
-        // 5. Staff can view if they are currently or previously assigned to the ticket
-        return $ticket->assignments()->where('assigned_to', $user->id)->exists();
+        return app(TicketVisibilityService::class)->canView($user, $ticket);
     }
 
     public function create(User $user): bool

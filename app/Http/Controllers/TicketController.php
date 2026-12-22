@@ -22,6 +22,7 @@ use App\Models\TicketSubCategory;
 use App\Models\TicketMainCategory;
 use App\Models\User;
 use App\Services\TicketActionService;
+use App\Services\TicketVisibilityService;
 use App\Services\TelegramTicketNotificationService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -37,7 +38,8 @@ class TicketController extends Controller
 
     public function __construct(
         private readonly TicketActionService $actionService,
-        private readonly \App\Services\TicketStatusService $statusService
+        private readonly \App\Services\TicketStatusService $statusService,
+        private readonly TicketVisibilityService $visibilityService
     ) {
     }
 
@@ -47,47 +49,7 @@ class TicketController extends Controller
         $query = Ticket::query()->with(['department', 'mainCategory', 'subCategory', 'asset', 'requestorBranch', 'assignments.assignee']);
 
         // 1. Authorization Scoping
-        $userDeptId = $user->employee?->department_id ?? $user->department_id;
-        $hasGlobalAccess = $user->can('ticket.view.all')
-            || $user->hasRole('Super Admin')
-            || $user->hasRole('Ticket Super Admin')
-            || (!$userDeptId && ($user->can('ticket.close') || $user->can('ticket.approve')));
-
-        if ($hasGlobalAccess) {
-            // Full global access
-        } else {
-            $managedIds = $user->managedDepartmentIds();
-            $userBranchId = $user->employee?->branch_id ?? $user->branch_id;
-            $hasDeptAccess = $user->can('ticket.view.department')
-                || $user->can('ticket.close')
-                || $user->can('ticket.approve')
-                || $user->can('ticket.reject')
-                || $user->can('ticket.assign')
-                || $user->can('ticket.status.update')
-                || $user->can('ticket.done')
-                || $user->can('ticket.escalate')
-                || $user->can('ticket.pending')
-                || $user->can('ticket.view.logs');
-
-            $query->where(function ($q) use ($user, $managedIds, $userBranchId, $userDeptId, $hasDeptAccess) {
-                // Own requested tickets
-                $q->where('user_id', $user->id)
-                    // Tickets where user is currently or was assigned
-                    ->orWhereHas('assignments', function ($sq) use ($user) {
-                        $sq->where('assigned_to', $user->id);
-                    })
-                    // All tickets in departments they manage
-                    ->orWhereIn('department_id', $managedIds);
-
-                if ($hasDeptAccess && $userDeptId) {
-                    $q->orWhere('department_id', $userDeptId);
-                }
-
-                if ($userBranchId) {
-                    $q->orWhere('requestor_branch_id', $userBranchId);
-                }
-            });
-        }
+        $this->visibilityService->applyIndexScope($query, $user);
 
         // 2. Filters & Search
         $query->when($request->search, function ($q, $search) {
@@ -135,6 +97,7 @@ class TicketController extends Controller
                 'fiscalMonths' => FiscalMonth::all(['id', 'name', 'fiscal_year_id']),
                 'branches' => \App\Models\Branch::select('id', 'name')->orderBy('name')->get(),
                 'assignableUsers' => User::where('users.is_active', true)
+                    ->whereHas('employee', fn ($q) => $q->where('status', 'active'))
                     ->select('users.id', 'users.name', 'users.email', 'employees.department_id')
                     ->leftJoin('employees', 'users.employee_id', '=', 'employees.id')
                     ->orderBy('users.name')
@@ -374,11 +337,19 @@ class TicketController extends Controller
             'sparePartCategories' => $sparePartSubCategories,
             'spareParts' => $spareParts,
             // Beneficiary selection
-            'branches' => \App\Models\Branch::orderBy('name')->get(['id', 'name']),
-            'positions' => Position::orderBy('title')->get(['id', 'title'])->map(fn (Position $position) => [
-                'id' => $position->id,
-                'name' => $position->title,
+            'branches' => Branch::orderBy('name')->get(['id', 'name', 'branch_code'])->map(fn (Branch $branch) => [
+                'id' => $branch->id,
+                'name' => $branch->name,
+                'is_head_office' => $branch->isHeadOffice(),
             ])->values(),
+            'canSubmitHiringForOtherBranches' => (bool) $user->can('ticket.hiring.submit-for-other-branches'),
+            'positions' => Position::query()->get(['id', 'title'])
+                ->map(fn (Position $position) => [
+                    'id' => $position->id,
+                    'name' => trim((string) $position->title),
+                ])
+                ->sortBy(fn (array $position) => mb_strtolower($position['name']), SORT_NATURAL)
+                ->values(),
             'allDepartments' => Department::orderBy('name')->get(['id', 'name']),
             // Fiscal Year/Month selection (Purchase Request only)
             'fiscalYears' => FiscalYear::all(['id', 'name']),
@@ -427,6 +398,22 @@ class TicketController extends Controller
         $isHiringRequest = $sub && TicketSubCategory::isHiringRequestName($sub->name);
         if ($isHiringRequest) {
             $title = Position::query()->whereKey($validated['position_id'] ?? null)->value('title') ?: $title;
+
+            if (! $employee?->branch_id || ! $employee?->department_id) {
+                return redirect()->back()->withErrors([
+                    'beneficiary_branch_id' => 'Your account is missing a branch or department, so this hiring request cannot be submitted.',
+                ]);
+            }
+
+            if ($user->can('ticket.hiring.submit-for-other-branches')) {
+                $selectedBranch = Branch::query()->find($validated['beneficiary_branch_id'] ?? null);
+                if (! $selectedBranch?->isHeadOffice()) {
+                    $validated['beneficiary_department_id'] = null;
+                }
+            } else {
+                $validated['beneficiary_branch_id'] = $employee->branch_id;
+                $validated['beneficiary_department_id'] = $employee->department_id;
+            }
         }
         if (!$title) {
             $asset = ($validated['ticket_asset_id'] ?? null) ? TicketAsset::find($validated['ticket_asset_id']) : null;
@@ -487,6 +474,8 @@ class TicketController extends Controller
 
     public function show(Request $request, Ticket $ticket)
     {
+        $this->authorize('view', $ticket);
+
         $ticket->load([
             'department',
             'requestorBranch',
@@ -509,8 +498,9 @@ class TicketController extends Controller
         ]);
         $currentAssignment = $ticket->assignments()->where('is_current', true)->with('assignee')->first();
         $staffOptions = User::where('users.is_active', true)
+            ->whereHas('employee', fn ($sq) => $sq->where('status', 'active'))
             ->where(function ($q) use ($ticket) {
-                $q->whereHas('employee', fn($sq) => $sq->where('department_id', $ticket->department_id))
+                $q->whereHas('employee', fn($sq) => $sq->where('department_id', $ticket->department_id)->where('status', 'active'))
                   ->orWhereHas('roles', fn($sq) => $sq->whereIn('name', ['Super Admin', 'Ticket Super Admin', 'IT Staff', 'Staff', 'Technician']));
             })
             ->select('users.id', 'users.name', 'users.email')
@@ -518,13 +508,18 @@ class TicketController extends Controller
             ->get();
 
         if ($staffOptions->isEmpty()) {
-            $staffOptions = User::where('users.is_active', true)->select('id', 'name', 'email')->orderBy('name')->get();
+            $staffOptions = User::where('users.is_active', true)
+                ->whereHas('employee', fn ($q) => $q->where('status', 'active'))
+                ->select('id', 'name', 'email')
+                ->orderBy('name')
+                ->get();
         }
 
         $user = $request->user();
         $managerUserIds = $this->actionService->departmentManagerUserIds($ticket->department_id);
         $isManager = in_array($user->id, $managerUserIds);
         $isAssignee = $currentAssignment && $currentAssignment->assigned_to === $user->id;
+        $hiringActionsLocked = in_array($ticket->status, [TicketStatus::TicketApproved, TicketStatus::Closed], true);
 
         // Also allow super admin or users with specific permission to be seen as managers for workflow
         $hasManagerPower = $isManager || $user->hasRole('Ticket Super Admin');
@@ -565,13 +560,15 @@ class TicketController extends Controller
                     || $user->hasRole('Super Admin')
                     || $isManager
                     || $isAssignee,
-                'canRecordHiringAction' => $isAssignee
+                'canRecordHiringAction' => !$hiringActionsLocked && (
+                    $isAssignee
                     || $isManager
                     || $user->hasRole('Super Admin')
                     || $user->hasRole('Ticket Super Admin')
                     || $user->can('ticket.status.update')
                     || $user->can('ticket.assign')
-                    || $user->can('ticket.done'),
+                    || $user->can('ticket.done')
+                ),
             ]),
         ]);
     }
@@ -598,6 +595,10 @@ class TicketController extends Controller
 
         if (!$canRecord) {
             abort(403);
+        }
+
+        if (in_array($ticket->status, [TicketStatus::TicketApproved, TicketStatus::Closed], true)) {
+            abort(403, 'Actions cannot be added after the ticket is approved or closed.');
         }
 
         $validated = $request->validate([
@@ -676,7 +677,10 @@ class TicketController extends Controller
     public function assign(TicketAssignRequest $request, Ticket $ticket)
     {
         $this->authorize('assign', $ticket);
-        $assignee = User::findOrFail($request->validated('assigned_to'));
+        $assignee = User::with('employee')->findOrFail($request->validated('assigned_to'));
+        if (!$this->isActiveEmployeeUser($assignee)) {
+            return back()->withErrors(['assigned_to' => 'Only active employees can be assigned.']);
+        }
         $this->actionService->assign($ticket, $assignee, $request->user());
 
         return back()->with('message', 'Ticket assigned successfully');
@@ -972,7 +976,10 @@ class TicketController extends Controller
                     return back()->withErrors(['assigned_to' => 'Only Department Managers can assign or reassign staff members.']);
                 }
                 $this->authorize('assign', $ticket);
-                $assignee = User::findOrFail($assigneeId);
+                $assignee = User::with('employee')->findOrFail($assigneeId);
+                if (!$this->isActiveEmployeeUser($assignee)) {
+                    return back()->withErrors(['assigned_to' => 'Only active employees can be assigned.']);
+                }
                 $this->actionService->assign($ticket, $assignee, $actor);
             }
         }
@@ -1067,5 +1074,14 @@ class TicketController extends Controller
         );
 
         return back()->with('message', 'Thank you! Ticket completion approved and rated successfully.');
+    }
+
+    private function isActiveEmployeeUser(User $user): bool
+    {
+        $user->loadMissing('employee');
+
+        return (bool) $user->is_active
+            && $user->employee
+            && strtolower((string) $user->employee->status) === 'active';
     }
 }

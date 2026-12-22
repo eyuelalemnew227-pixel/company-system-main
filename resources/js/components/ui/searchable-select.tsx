@@ -22,6 +22,7 @@ interface SearchableSelectProps {
     allValue?: string;
     className?: string;
     disabled?: boolean;
+    maxDisplay?: number;
 }
 
 export function SearchableSelect({
@@ -36,6 +37,7 @@ export function SearchableSelect({
     allValue = 'all',
     className = 'w-full',
     disabled = false,
+    maxDisplay = 100,
 }: SearchableSelectProps) {
     const [open, setOpen] = React.useState(false);
     const [search, setSearch] = React.useState('');
@@ -63,10 +65,9 @@ export function SearchableSelect({
         );
     }, [options, search]);
 
-    const MAX_DISPLAY = 100;
     const displayedOptions = React.useMemo(() => {
-        return filteredOptions.slice(0, MAX_DISPLAY);
-    }, [filteredOptions]);
+        return filteredOptions.slice(0, maxDisplay);
+    }, [filteredOptions, maxDisplay]);
 
     const handleSelect = (selectedVal: string) => {
         onValueChange(selectedVal);
@@ -175,9 +176,9 @@ export function SearchableSelect({
                                     </div>
                                 );
                             })}
-                            {filteredOptions.length > MAX_DISPLAY && (
+                            {filteredOptions.length > maxDisplay && (
                                 <div className="py-1.5 px-2 text-center text-[11px] text-muted-foreground bg-muted/30 border-t sticky bottom-0">
-                                    Showing first {MAX_DISPLAY} of {filteredOptions.length} results. Type to search...
+                                    Showing first {maxDisplay} of {filteredOptions.length} results. Type to search...
                                 </div>
                             )}
                         </>

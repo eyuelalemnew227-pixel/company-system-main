@@ -87,8 +87,9 @@ type PageProps = {
   sparePartCategories?: SparePartCat[];
   spareParts?: SparePartItem[];
   // Beneficiary selection
-  branches?: { id: number; name: string }[];
+  branches?: { id: number; name: string; is_head_office?: boolean }[];
   allDepartments?: { id: number; name: string }[];
+  canSubmitHiringForOtherBranches?: boolean;
   // Fiscal Year/Month selection (Purchase Request only)
   fiscalYears?: FiscalYearOption[];
   fiscalMonths?: FiscalMonthOption[];
@@ -101,7 +102,7 @@ const breadcrumbs: BreadcrumbItem[] = [
   { title: 'Create', href: '/tickets/create' },
 ];
 
-export default function TicketCreate({ departments, mainCategories, subCategories, assets, severities, products, purchaseRequestCatId, purchaseDeptId, flash, isSparePartRequest, parentTicketId, sparePartCategories, spareParts, branches = [], allDepartments = [], fiscalYears = [], fiscalMonths = [], positions = [], hiringExperienceOptions = [] }: PageProps) {
+export default function TicketCreate({ departments, mainCategories, subCategories, assets, severities, products, purchaseRequestCatId, purchaseDeptId, flash, isSparePartRequest, parentTicketId, sparePartCategories, spareParts, branches = [], allDepartments = [], fiscalYears = [], fiscalMonths = [], positions = [], hiringExperienceOptions = [], canSubmitHiringForOtherBranches = false }: PageProps) {
   const PURCHASE_REQUEST_CAT_ID = 26;
   const SPARE_PART_PURCHASE_REQUEST_CAT_ID = 27;
 
@@ -141,6 +142,11 @@ export default function TicketCreate({ departments, mainCategories, subCategorie
     const selectedSub = subCategories.find((s) => String(s.id) === String(data.ticket_sub_category_id));
     return Boolean(selectedSub?.is_hiring_request);
   }, [data.ticket_sub_category_id, subCategories]);
+
+  const selectedHiringBranchIsHeadOffice = useMemo(() => {
+    const selected = branches.find((branch) => String(branch.id) === String(data.beneficiary_branch_id));
+    return Boolean(selected?.is_head_office);
+  }, [branches, data.beneficiary_branch_id]);
 
   const isTelegramMode = useMemo(() => {
     const selectedSub = subCategories.find((s) => String(s.id) === String(data.ticket_sub_category_id));
@@ -454,6 +460,20 @@ export default function TicketCreate({ departments, mainCategories, subCategorie
                   </Select>
                 </Field>
 
+                {isHiringMode && (
+                  <Field label="Position" error={(errors as any).position_id}>
+                    <SearchableSelect
+                      options={positions}
+                      value={data.position_id}
+                      onValueChange={(v) => setData('position_id', v)}
+                      placeholder="Select position"
+                      searchPlaceholder="Search positions..."
+                      emptyText="No position found."
+                      maxDisplay={positions.length}
+                    />
+                  </Field>
+                )}
+
                 {['127', '13706'].includes(String(data.department_id)) && (
                   <Field label="Asset (optional)" error={errors.ticket_asset_id}>
                     <Popover open={assetOpen} onOpenChange={setAssetOpen}>
@@ -524,29 +544,45 @@ export default function TicketCreate({ departments, mainCategories, subCategorie
                 )}
               </div>
 
-              {isHiringMode && (
+              {isHiringMode && (canSubmitHiringForOtherBranches || (errors as any).beneficiary_branch_id) && (
                 <div className="grid gap-4 md:grid-cols-2">
-                  <Field label="Position" error={(errors as any).position_id}>
-                    <SearchableSelect
-                      options={positions}
-                      value={data.position_id}
-                      onValueChange={(v) => setData('position_id', v)}
-                      placeholder="Select position"
-                      searchPlaceholder="Search positions..."
-                      emptyText="No position found."
-                    />
-                  </Field>
+                  {canSubmitHiringForOtherBranches && (
+                    <Field label="Branch / Head Office" error={(errors as any).beneficiary_branch_id}>
+                      <SearchableSelect
+                        options={branches}
+                        value={data.beneficiary_branch_id}
+                        onValueChange={(v) => {
+                          const nextBranch = branches.find((branch) => String(branch.id) === String(v));
+                          setData({
+                            ...data,
+                            beneficiary_branch_id: v,
+                            beneficiary_department_id: nextBranch?.is_head_office ? data.beneficiary_department_id : '',
+                          });
+                        }}
+                        placeholder="Select branch"
+                        searchPlaceholder="Search branches..."
+                        emptyText="No branch found."
+                      />
+                    </Field>
+                  )}
 
-                  <Field label="Branch / Head Office" error={(errors as any).beneficiary_branch_id}>
-                    <SearchableSelect
-                      options={branches}
-                      value={data.beneficiary_branch_id}
-                      onValueChange={(v) => setData('beneficiary_branch_id', v)}
-                      placeholder="Select branch"
-                      searchPlaceholder="Search branches..."
-                      emptyText="No branch found."
-                    />
-                  </Field>
+                  {!canSubmitHiringForOtherBranches && (errors as any).beneficiary_branch_id && (
+                    <p className="text-sm text-red-600 md:col-span-2">{(errors as any).beneficiary_branch_id}</p>
+                  )}
+
+                  {canSubmitHiringForOtherBranches && (
+                    <Field label="Department" error={(errors as any).beneficiary_department_id}>
+                      <SearchableSelect
+                        options={allDepartments}
+                        value={data.beneficiary_department_id}
+                        onValueChange={(v) => setData('beneficiary_department_id', v)}
+                        placeholder={selectedHiringBranchIsHeadOffice ? 'Select department' : 'Select Head Office first'}
+                        searchPlaceholder="Search departments..."
+                        emptyText="No department found."
+                        disabled={!selectedHiringBranchIsHeadOffice}
+                      />
+                    </Field>
+                  )}
                 </div>
               )}
 

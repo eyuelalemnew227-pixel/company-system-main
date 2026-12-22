@@ -3,6 +3,7 @@
 namespace App\Http\Requests;
 
 use App\Enums\TicketSeverity;
+use App\Models\Branch;
 use App\Models\TicketSubCategory;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
@@ -36,6 +37,12 @@ class TicketStoreRequest extends FormRequest
     {
         $subCategory = TicketSubCategory::find($this->input('ticket_sub_category_id'));
         $isHiringRequest = $subCategory && TicketSubCategory::isHiringRequestName($subCategory->name);
+        $canSubmitHiringForOtherBranches = $isHiringRequest
+            && (bool) $this->user()?->can('ticket.hiring.submit-for-other-branches');
+        $selectedBranch = $canSubmitHiringForOtherBranches && $this->filled('beneficiary_branch_id')
+            ? Branch::query()->find($this->input('beneficiary_branch_id'))
+            : null;
+        $hiringHeadOfficeSelected = $selectedBranch?->isHeadOffice() ?? false;
         $isPurchaseCategory = in_array((int) $this->input('ticket_main_category_id'), [26, 27], true);
 
         return [
@@ -62,10 +69,13 @@ class TicketStoreRequest extends FormRequest
             'parent_ticket_id' => ['nullable', 'integer', 'exists:tickets,id'],
             'is_spare_part_request' => ['nullable', 'boolean'],
             'beneficiary_branch_id' => [
-                ($isHiringRequest || $this->boolean('is_spare_part_request')) ? 'required' : 'nullable',
+                (($isHiringRequest && $canSubmitHiringForOtherBranches) || $this->boolean('is_spare_part_request')) ? 'required' : 'nullable',
                 'exists:branches,id'
             ],
-            'beneficiary_department_id' => ['nullable', 'exists:departments,id'],
+            'beneficiary_department_id' => [
+                $hiringHeadOfficeSelected ? 'required' : 'nullable',
+                'exists:departments,id',
+            ],
             'fiscal_year_id' => [
                 request('ticket_main_category_id') == 26 ? 'required' : 'nullable',
                 'exists:fiscal_years,id'
@@ -75,6 +85,13 @@ class TicketStoreRequest extends FormRequest
                 'exists:fiscal_months,id'
             ],
             'image' => ['nullable', 'image', 'mimes:jpeg,png,jpg,gif,webp', 'max:5120'],
+        ];
+    }
+
+    public function messages(): array
+    {
+        return [
+            'beneficiary_department_id.required' => 'The department field is required when the selected branch is Head Office.',
         ];
     }
 }

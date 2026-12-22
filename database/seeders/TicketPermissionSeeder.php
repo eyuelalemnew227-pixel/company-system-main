@@ -26,6 +26,7 @@ class TicketPermissionSeeder extends Seeder
         'ticket.manage.taxonomy',
         'ticket.view.logs',
         'ticket.report.view',
+        'ticket.hiring.submit-for-other-branches',
     ];
 
     public function run(): void
