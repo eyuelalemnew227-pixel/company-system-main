@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Branch;
 use App\Models\Employee;
 use App\Models\FiscalMonth;
+use App\Models\FiscalYear;
 use App\Models\Form;
 use App\Models\FormSubmission;
 use App\Services\ChecklistScoringService;
@@ -88,6 +89,155 @@ class ShoppersSummaryReportController extends Controller
             'filters' => $filters,
             'branches' => $branches,
         ]);
+    }
+
+    /**
+     * Return Shoppers Summary report data as JSON (unpaginated) or CSV.
+     * GET /api/reports/shoppers-summary
+     */
+    public function api(Request $request)
+    {
+        @ini_set('memory_limit', '512M');
+
+        $level = strtolower((string) $request->input('level', 'submissions'));
+
+        $startDate = (string) ($request->input('start_date', '') ?? '');
+        $endDate = (string) ($request->input('end_date', '') ?? '');
+        $period = strtolower((string) $request->input('period', ''));
+        $fiscalYearId = (string) $request->input('fiscal_year_id', $period === 'current' ? 'current' : 'all');
+        $fiscalMonthId = (string) $request->input('fiscal_month_id', $period === 'current' ? 'current' : 'all');
+
+        if ($startDate === '' && $endDate === '') {
+            $now = Carbon::now();
+            if ($fiscalMonthId === 'current') {
+                $month = FiscalMonth::all()->first(fn ($m) => $m->gregorian_start_date && $m->gregorian_end_date
+                    && $now->between(Carbon::parse($m->gregorian_start_date)->startOfDay(), Carbon::parse($m->gregorian_end_date)->endOfDay()));
+                if ($month) {
+                    $fiscalMonthId = (string) $month->id;
+                    $startDate = Carbon::parse($month->gregorian_start_date)->toDateString();
+                    $endDate = Carbon::parse($month->gregorian_end_date)->toDateString();
+                } else {
+                    $startDate = $now->copy()->startOfMonth()->toDateString();
+                    $endDate = $now->copy()->endOfMonth()->toDateString();
+                }
+            } elseif ($fiscalMonthId !== '' && $fiscalMonthId !== 'all') {
+                $month = FiscalMonth::find($fiscalMonthId);
+                if ($month && $month->gregorian_start_date && $month->gregorian_end_date) {
+                    $startDate = Carbon::parse($month->gregorian_start_date)->toDateString();
+                    $endDate = Carbon::parse($month->gregorian_end_date)->toDateString();
+                }
+            } elseif ($fiscalYearId === 'current') {
+                $year = FiscalYear::all()->first(fn ($y) => $y->gregorian_start_date && $y->gregorian_end_date
+                    && $now->between(Carbon::parse($y->gregorian_start_date)->startOfDay(), Carbon::parse($y->gregorian_end_date)->endOfDay()));
+                if ($year) {
+                    $fiscalYearId = (string) $year->id;
+                    $startDate = Carbon::parse($year->gregorian_start_date)->toDateString();
+                    $endDate = Carbon::parse($year->gregorian_end_date)->toDateString();
+                }
+            } elseif ($fiscalYearId !== '' && $fiscalYearId !== 'all') {
+                $year = FiscalYear::find($fiscalYearId);
+                if ($year && $year->gregorian_start_date && $year->gregorian_end_date) {
+                    $startDate = Carbon::parse($year->gregorian_start_date)->toDateString();
+                    $endDate = Carbon::parse($year->gregorian_end_date)->toDateString();
+                }
+            }
+        }
+
+        if (strtolower((string) $request->query('format', 'json')) === 'csv') {
+            $request->merge([
+                'start_date' => $startDate,
+                'end_date' => $endDate,
+            ]);
+            return in_array($level, ['branch', 'branches'], true)
+                ? $this->exportBranches($request)
+                : $this->export($request);
+        }
+
+        $filters = [
+            'fiscal_year_id' => $fiscalYearId,
+            'fiscal_month_id' => $fiscalMonthId,
+            'branch_id' => (string) $request->input('branch_id', 'all'),
+            'search' => (string) $request->input('search', ''),
+            'start_date' => $startDate,
+            'end_date' => $endDate,
+        ];
+
+        $ver = Cache::get('checklist_summary_ver', 3);
+        $cacheKey = "shoppers_summary_api_v1_{$ver}_" . md5(json_encode($filters));
+
+        $reportData = Cache::remember($cacheKey, 300, function () use ($filters) {
+            return $this->buildShoppersSummaryData($filters);
+        });
+
+        if (in_array($level, ['full', 'summary', 'all'], true)) {
+            if ($request->boolean('raw') || $request->boolean('flat')) {
+                return response()->json($reportData);
+            }
+
+            return response()->json([
+                'status' => 'success',
+                'level' => 'summary',
+                'filters' => $filters,
+                'metrics' => $reportData['metrics'],
+                'prev_fiscal_month_name' => $reportData['prev_fiscal_month_name'] ?? null,
+                'data' => $reportData,
+            ]);
+        }
+
+        $managers = [];
+        if (in_array($level, ['manager', 'managers'], true)) {
+            foreach ($reportData['branch_visits'] as $b) {
+                foreach ($b['managers'] ?? [] as $m) {
+                    $managers[] = [
+                        'branch_id' => $b['branch_id'] ?? null,
+                        'branch_name' => $b['branch_name'] ?? '—',
+                        'manager_name' => $m['manager_name'] ?? '—',
+                        'visits' => $m['visits'] ?? 0,
+                        'avg_score' => $m['avg_score'] ?? null,
+                        'prev_score' => $m['prev_score'] ?? null,
+                        'change' => $m['change'] ?? null,
+                        'last_visit' => $m['last_visit'] ?? '—',
+                    ];
+                }
+            }
+        }
+
+        $normalizedLevel = match ($level) {
+            'branch', 'branches' => 'branch',
+            'manager', 'managers' => 'manager',
+            'daily', 'trend' => 'daily',
+            'questions', 'missed' => 'questions',
+            default => 'submissions',
+        };
+
+        $data = match ($normalizedLevel) {
+            'branch' => $reportData['branch_visits'],
+            'manager' => $managers,
+            'daily' => $reportData['daily_trend'],
+            'questions' => $reportData['top_missed_questions'],
+            default => $reportData['rows'],
+        };
+
+        if ($request->boolean('raw') || $request->boolean('flat')) {
+            return response()->json($data);
+        }
+
+        $response = [
+            'status' => 'success',
+            'level' => $normalizedLevel,
+            'count' => count($data),
+            'filters' => $filters,
+            'metrics' => $reportData['metrics'],
+            'data' => $data,
+        ];
+
+        if ($normalizedLevel === 'questions') {
+            $response['top_answered_questions'] = $reportData['top_answered_questions'];
+        } elseif ($normalizedLevel === 'submissions') {
+            $response['branch_summary'] = $reportData['branch_visits'];
+        }
+
+        return response()->json($response);
     }
 
     public function export(Request $request)

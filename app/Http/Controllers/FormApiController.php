@@ -1046,6 +1046,10 @@ class FormApiController extends Controller
                         'name' => 'Checklist Summary for Employees',
                         'url' => '?endpoint=checklist_summary',
                     ],
+                    [
+                        'name' => 'Shoppers Summary Report',
+                        'url' => '?endpoint=shoppers_summary',
+                    ],
                 ],
             ]);
         }
@@ -1123,11 +1127,15 @@ class FormApiController extends Controller
             return app(ChecklistSummaryReportController::class)->api($request);
         }
 
+        if ($endpoint === 'shoppers_summary' || $endpoint === 'shoppers-summary') {
+            return app(ShoppersSummaryReportController::class)->api($request);
+        }
+
         return response()->json([
             'status' => 'error',
             'code' => 404,
             'message' => "Endpoint '{$endpoint}' not found.",
-            'hint' => 'Call ?endpoint=health to see all available endpoints: submissions, answers, sections, forms, checklist_summary.',
+            'hint' => 'Call ?endpoint=health to see all available endpoints: submissions, answers, sections, forms, checklist_summary, shoppers_summary.',
         ], 404);
     }
 
