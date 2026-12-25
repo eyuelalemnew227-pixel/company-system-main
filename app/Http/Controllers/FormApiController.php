@@ -1050,6 +1050,10 @@ class FormApiController extends Controller
                         'name' => 'Shoppers Summary Report',
                         'url' => '?endpoint=shoppers_summary',
                     ],
+                    [
+                        'name' => 'All Tickets & Ticket Reports',
+                        'url' => '?endpoint=tickets',
+                    ],
                 ],
             ]);
         }
@@ -1131,11 +1135,15 @@ class FormApiController extends Controller
             return app(ShoppersSummaryReportController::class)->api($request);
         }
 
+        if (in_array($endpoint, ['tickets', 'ticket', 'tickets_summary', 'tickets-summary', 'ticket_summary', 'ticket-summary'], true)) {
+            return app(TicketApiController::class)->index($request);
+        }
+
         return response()->json([
             'status' => 'error',
             'code' => 404,
             'message' => "Endpoint '{$endpoint}' not found.",
-            'hint' => 'Call ?endpoint=health to see all available endpoints: submissions, answers, sections, forms, checklist_summary, shoppers_summary.',
+            'hint' => 'Call ?endpoint=health to see all available endpoints: submissions, answers, sections, forms, checklist_summary, shoppers_summary, tickets.',
         ], 404);
     }
 

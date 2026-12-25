@@ -47,13 +47,18 @@ Route::prefix('forms')->middleware('forms.api')->group(function () {
     Route::get('/{id}/analytics', [\App\Http\Controllers\FormApiController::class, 'analytics'])->whereNumber('id');
 });
 
-// Standalone API Gateway matching https://kaldisbunnaet.com/api/api.php?endpoint=...&api_key=...
+// Standalone API Gateway matching https://systems.kaldisbunnaet.com/api/api.php?endpoint=...&api_key=...
 Route::middleware('forms.api')->group(function () {
     Route::any('/api.php', [\App\Http\Controllers\FormApiController::class, 'apiPhpGateway']);
     Route::get('/reports/checklist-summary', [\App\Http\Controllers\ChecklistSummaryReportController::class, 'api']);
     Route::get('/reports/checklist-summary.json', [\App\Http\Controllers\ChecklistSummaryReportController::class, 'api']);
     Route::get('/reports/shoppers-summary', [\App\Http\Controllers\ShoppersSummaryReportController::class, 'api']);
     Route::get('/reports/shoppers-summary.json', [\App\Http\Controllers\ShoppersSummaryReportController::class, 'api']);
+    Route::get('/reports/tickets', [\App\Http\Controllers\TicketApiController::class, 'index']);
+    Route::get('/reports/tickets.json', [\App\Http\Controllers\TicketApiController::class, 'index']);
+    Route::get('/tickets', [\App\Http\Controllers\TicketApiController::class, 'index']);
+    Route::get('/tickets.json', [\App\Http\Controllers\TicketApiController::class, 'index']);
+    Route::get('/tickets/{id}', [\App\Http\Controllers\TicketApiController::class, 'show'])->whereNumber('id');
 });
 
 // KPI Library API Endpoints (Secured by FormsApiAuthMiddleware: API key or session/token)
