@@ -21,8 +21,6 @@ import {
     AlertCircle,
     Calendar,
     ExternalLink,
-    ChevronDown,
-    ChevronUp,
     BarChart3,
     FileText,
     ArrowUpRight,
@@ -671,11 +669,11 @@ export default function ShoppersSummary({
     branches = [],
 }: ShoppersSummaryProps) {
     const [activeTab, setActiveTab] = useState<'analytics' | 'report'>('analytics');
+    const [trendChartMode, setTrendChartMode] = useState<'branches' | 'daily'>('branches');
     const [searchTerm, setSearchTerm] = useState(filters.search || '');
     const [selectedBranch, setSelectedBranch] = useState(filters.branch_id || 'all');
     const [startDate, setStartDate] = useState(filters.start_date || '');
     const [endDate, setEndDate] = useState(filters.end_date || '');
-    const [expandedRows, setExpandedRows] = useState<Record<number, boolean>>({});
 
     // Sync state if filters prop changes from navigation (or refresh stale HMR props)
     React.useEffect(() => {
@@ -731,13 +729,6 @@ export default function ShoppersSummary({
         setSearchTerm('');
         setSelectedBranch('all');
         router.get('/reports/shoppers-summary', {}, { replace: true });
-    };
-
-    const toggleRowExpand = (id: number) => {
-        setExpandedRows(prev => ({
-            ...prev,
-            [id]: !prev[id],
-        }));
     };
 
     const exportUrl = useMemo(() => {
@@ -1159,26 +1150,162 @@ export default function ShoppersSummary({
 
                     {/* TAB 1: ANALYTICS */}
                     <TabsContent value="analytics" className="space-y-6">
-                        {/* 1. Daily Inspection Trend (Column Bar Chart - 30 bars or less) */}
+                        {/* 1. Inspection Charts Toggle: Branches Visited / Daily Inspection Trend */}
                         <Card className="shadow-sm">
                             <CardHeader className="pb-2">
-                                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
+                                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                                     <div>
                                         <CardTitle className="text-base font-bold flex items-center gap-2">
-                                            <Activity className="h-5 w-5 text-amber-500" />
-                                            Daily Inspection Trend
+                                            {trendChartMode === 'branches' ? (
+                                                <>
+                                                    <Building2 className="h-5 w-5 text-amber-500" />
+                                                    Branches Visited
+                                                </>
+                                            ) : (
+                                                <>
+                                                    <Activity className="h-5 w-5 text-amber-500" />
+                                                    Daily Inspection Trend
+                                                </>
+                                            )}
                                         </CardTitle>
                                         <CardDescription className="text-xs">
-                                            Mystery shopper inspections conducted per day (daily visits distribution)
+                                            {trendChartMode === 'branches'
+                                                ? 'All visited branches and how many times each was inspected'
+                                                : 'Mystery shopper inspections conducted per day (daily visits distribution)'}
                                         </CardDescription>
                                     </div>
-                                    <Badge variant="outline" className="self-start sm:self-auto font-mono text-xs">
-                                        {computedDailyTrend.length} active {computedDailyTrend.length === 1 ? 'day' : 'days'}
-                                    </Badge>
+                                    <div className="flex items-center gap-2 self-start sm:self-auto flex-wrap">
+                                        <Badge variant="outline" className="font-mono text-xs">
+                                            {trendChartMode === 'branches'
+                                                ? `${branchVisitStats.length} ${branchVisitStats.length === 1 ? 'branch' : 'branches'}`
+                                                : `${computedDailyTrend.length} active ${computedDailyTrend.length === 1 ? 'day' : 'days'}`}
+                                        </Badge>
+                                        <div className="inline-flex items-center rounded-md border bg-muted p-0.5">
+                                            <button
+                                                type="button"
+                                                onClick={() => setTrendChartMode('branches')}
+                                                className={`px-2.5 py-1 rounded text-xs font-medium transition-colors flex items-center gap-1.5 ${
+                                                    trendChartMode === 'branches'
+                                                        ? 'bg-background text-foreground shadow-sm'
+                                                        : 'text-muted-foreground hover:text-foreground'
+                                                }`}
+                                            >
+                                                <Building2 className="h-3.5 w-3.5" />
+                                                Branches Visited
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => setTrendChartMode('daily')}
+                                                className={`px-2.5 py-1 rounded text-xs font-medium transition-colors flex items-center gap-1.5 ${
+                                                    trendChartMode === 'daily'
+                                                        ? 'bg-background text-foreground shadow-sm'
+                                                        : 'text-muted-foreground hover:text-foreground'
+                                                }`}
+                                            >
+                                                <Activity className="h-3.5 w-3.5" />
+                                                Daily Trend
+                                            </button>
+                                        </div>
+                                    </div>
                                 </div>
                             </CardHeader>
                             <CardContent className="pt-2">
-                                {computedDailyTrend.length === 0 ? (
+                                {trendChartMode === 'branches' ? (
+                                    branchVisitStats.length === 0 ? (
+                                        <div className="text-center py-10 text-xs text-muted-foreground">
+                                            No visited branch data available for the selected filters.
+                                        </div>
+                                    ) : (
+                                        <div className="w-full overflow-x-auto pb-1">
+                                            <div
+                                                className="h-80"
+                                                style={{
+                                                    minWidth: branchVisitStats.length > 18 ? `${branchVisitStats.length * 46}px` : '100%',
+                                                }}
+                                            >
+                                                <ResponsiveContainer width="100%" height="100%">
+                                                    <BarChart
+                                                        data={branchVisitStats}
+                                                        margin={{ top: 20, right: 15, left: -10, bottom: 45 }}
+                                                    >
+                                                        <CartesianGrid strokeDasharray="3 3" vertical={false} opacity={0.25} />
+                                                        <XAxis
+                                                            dataKey="branch_name"
+                                                            tick={{ fontSize: 10, fill: 'currentColor' }}
+                                                            interval={0}
+                                                            angle={branchVisitStats.length > 6 ? -40 : 0}
+                                                            textAnchor={branchVisitStats.length > 6 ? 'end' : 'middle'}
+                                                            height={branchVisitStats.length > 6 ? 78 : 28}
+                                                        />
+                                                        <YAxis
+                                                            allowDecimals={false}
+                                                            tick={{ fontSize: 11, fill: 'currentColor' }}
+                                                        />
+                                                        <Tooltip
+                                                            content={({ active, payload }) => {
+                                                                if (active && payload && payload.length) {
+                                                                    const item = payload[0].payload as BranchVisitItem;
+                                                                    return (
+                                                                        <div className="bg-popover text-popover-foreground border shadow-lg rounded-lg p-3 text-xs space-y-2 min-w-[220px] max-w-[320px] z-50">
+                                                                            <div className="flex items-center justify-between gap-3 pb-1.5 border-b border-border/60">
+                                                                                <div className="font-bold text-foreground text-sm flex items-center gap-1.5">
+                                                                                    <Building2 className="h-4 w-4 text-amber-500 shrink-0" />
+                                                                                    <span>{item.branch_name}</span>
+                                                                                </div>
+                                                                                <Badge variant="secondary" className="font-mono text-[11px] px-1.5 py-0 bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 font-semibold shrink-0">
+                                                                                    {item.visits} {item.visits === 1 ? 'visit' : 'visits'}
+                                                                                </Badge>
+                                                                            </div>
+                                                                            <div className="flex items-center justify-between gap-3">
+                                                                                <span className="text-muted-foreground">Average Score</span>
+                                                                                <span
+                                                                                    className={`font-mono font-bold ${
+                                                                                        item.avg_score !== null
+                                                                                            ? item.avg_score >= 80
+                                                                                                ? 'text-emerald-600 dark:text-emerald-400'
+                                                                                                : item.avg_score >= 60
+                                                                                                ? 'text-amber-600 dark:text-amber-400'
+                                                                                                : 'text-rose-600 dark:text-rose-400'
+                                                                                            : 'text-muted-foreground'
+                                                                                    }`}
+                                                                                >
+                                                                                    {item.avg_score !== null ? `${item.avg_score}%` : '—'}
+                                                                                </span>
+                                                                            </div>
+                                                                            {item.last_visit && item.last_visit !== '—' && (
+                                                                                <div className="flex items-center justify-between gap-3">
+                                                                                    <span className="text-muted-foreground">Last Visit</span>
+                                                                                    <span className="font-mono text-foreground">{item.last_visit}</span>
+                                                                                </div>
+                                                                            )}
+                                                                        </div>
+                                                                    );
+                                                                }
+                                                                return null;
+                                                            }}
+                                                        />
+                                                        <Bar
+                                                            dataKey="visits"
+                                                            name="Visits"
+                                                            fill="#f59e0b"
+                                                            radius={[4, 4, 0, 0]}
+                                                            maxBarSize={36}
+                                                        >
+                                                            <LabelList
+                                                                dataKey="visits"
+                                                                position="top"
+                                                                fill="currentColor"
+                                                                fontSize={11}
+                                                                fontWeight={600}
+                                                                formatter={(val: unknown) => (Number(val) > 0 ? String(val) : '')}
+                                                            />
+                                                        </Bar>
+                                                    </BarChart>
+                                                </ResponsiveContainer>
+                                            </div>
+                                        </div>
+                                    )
+                                ) : computedDailyTrend.length === 0 ? (
                                     <div className="text-center py-10 text-xs text-muted-foreground">
                                         No daily inspection data available for the selected filters.
                                     </div>
@@ -1385,9 +1512,7 @@ export default function ShoppersSummary({
                                             </TableRow>
                                         ) : (
                                             rows.map(row => {
-                                                const isExpanded = !!expandedRows[row.id];
                                                 const badCount = row.bad_responses.length;
-                                                const displayBad = isExpanded ? row.bad_responses : row.bad_responses.slice(0, 2);
 
                                                 return (
                                                     <TableRow key={row.id} className="hover:bg-muted/30 transition-colors align-top">
@@ -1447,22 +1572,9 @@ export default function ShoppersSummary({
                                                                         >
                                                                             {badCount} incorrect {badCount === 1 ? 'item' : 'items'}
                                                                         </Badge>
-                                                                        {badCount > 2 && (
-                                                                            <button
-                                                                                type="button"
-                                                                                onClick={() => toggleRowExpand(row.id)}
-                                                                                className="text-[11px] text-primary hover:underline flex items-center gap-0.5 font-medium"
-                                                                            >
-                                                                                {isExpanded ? (
-                                                                                    <>Show less <ChevronUp className="h-3 w-3" /></>
-                                                                                ) : (
-                                                                                    <>+{badCount - 2} more <ChevronDown className="h-3 w-3" /></>
-                                                                                )}
-                                                                            </button>
-                                                                        )}
                                                                     </div>
                                                                     <ul className="space-y-1">
-                                                                        {displayBad.map((bad, bIdx) => (
+                                                                        {row.bad_responses.map((bad, bIdx) => (
                                                                             <li
                                                                                 key={bIdx}
                                                                                 className="text-xs bg-rose-50/70 dark:bg-rose-950/30 border border-rose-200/50 dark:border-rose-900/40 rounded px-2 py-1 text-rose-900 dark:text-rose-200 flex items-start gap-1.5"
@@ -1470,11 +1582,6 @@ export default function ShoppersSummary({
                                                                                 <span className="text-rose-500 font-bold shrink-0">•</span>
                                                                                 <span className="flex-1">
                                                                                     {bad.question}
-                                                                                    {bad.answer && (
-                                                                                        <span className="ml-1 text-[11px] text-rose-600 dark:text-rose-400 font-medium">
-                                                                                            (መልስ: {bad.answer})
-                                                                                        </span>
-                                                                                    )}
                                                                                 </span>
                                                                             </li>
                                                                         ))}

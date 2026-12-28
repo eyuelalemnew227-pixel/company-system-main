@@ -255,38 +255,46 @@ class ShoppersSummaryReportController extends Controller
             $file = fopen('php://output', 'w');
             fputs($file, "\xEF\xBB\xBF"); // UTF-8 BOM
             fputcsv($file, [
-                'Submission ID',
-                'Date',
                 'Branch Name',
                 'Waiter Name (ያስተናጋጅ ስም ከነአባት)',
-                'Waiter Code',
-                'Branch Manager Name (በዕለቱ የነበረው ኃላፊ ስም)',
+                'Branch Manager (በዕለቱ የነበረው ኃላፊ ስም)',
                 'Inspector Name (Submitted By)',
-                'Score (%)',
-                'Earned Points',
-                'Total Points',
-                'Bad Responses (Incorrect Questions Count)',
-                'Bad Responses (Questions with incorrect answers)',
+                'Bad Response (Questions with incorrect answers)',
+                'Score (Total Point)',
             ]);
 
             foreach ($rows as $row) {
-                $badText = !empty($row['bad_responses'])
-                    ? implode(' | ', array_map(fn($b) => $b['question'] . ' [መልስ: ' . $b['answer'] . ']', $row['bad_responses']))
-                    : 'None (All Correct)';
+                $waiterText = $row['waiter_name'];
+                if (!empty($row['waiter_code'])) {
+                    $waiterText .= "\n" . $row['waiter_code'];
+                }
+
+                $inspectorText = $row['inspector_name'];
+                if (!empty($row['date'])) {
+                    $inspectorText .= "\n" . $row['date'];
+                }
+
+                $badCount = count($row['bad_responses']);
+                if ($badCount === 0) {
+                    $badText = 'None (All Correct Responses)';
+                } else {
+                    $headerLine = $badCount . ' incorrect ' . ($badCount === 1 ? 'item' : 'items');
+                    $bulletLines = array_map(fn ($b) => '• ' . $b['question'], $row['bad_responses']);
+                    $badText = $headerLine . "\n" . implode("\n", $bulletLines);
+                }
+
+                $scoreText = $row['score'] !== null ? $row['score'] . '%' : '—';
+                if ($row['earned_points'] !== null && $row['total_points'] !== null) {
+                    $scoreText .= "\n" . $row['earned_points'] . ' / ' . $row['total_points'] . ' pts';
+                }
 
                 fputcsv($file, [
-                    $row['id'],
-                    $row['date'],
                     $row['branch_name'],
-                    $row['waiter_name'],
-                    $row['waiter_code'] ?? '—',
+                    $waiterText,
                     $row['manager_name'],
-                    $row['inspector_name'],
-                    $row['score'] !== null ? $row['score'] . '%' : '—',
-                    $row['earned_points'] ?? '—',
-                    $row['total_points'] ?? '—',
-                    count($row['bad_responses']),
+                    $inspectorText,
                     $badText,
+                    $scoreText,
                 ]);
             }
 
