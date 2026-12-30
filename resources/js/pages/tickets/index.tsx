@@ -7,15 +7,17 @@ import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, Command
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { SearchableSelect } from '@/components/ui/searchable-select';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
 import AppLayout from '@/layouts/app-layout';
+import { sortedSelectOptions } from '@/lib/sorted-select-options';
 import { cn } from '@/lib/utils';
 import { type BreadcrumbItem } from '@/types';
 import { Head, Link, router, useForm, usePage } from '@inertiajs/react';
 import { Check, ChevronsUpDown, Download, Edit3, Eye, Lock, Search, XCircle } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 
 type Ticket = {
@@ -58,6 +60,7 @@ type PageProps = {
     start_date?: string;
     end_date?: string;
     requestor_branch_id?: string;
+    assigned_to?: string;
   };
   flash: { message?: string };
   can_create: boolean;
@@ -90,7 +93,17 @@ export default function TicketIndex() {
     start_date: filters.start_date ?? '',
     end_date: filters.end_date ?? '',
     requestor_branch_id: filters.requestor_branch_id ?? 'all',
+    assigned_to: filters.assigned_to ?? 'all',
   });
+
+  const branchOptions = useMemo(
+    () => sortedSelectOptions((options.branches ?? []).map((branch) => ({ id: branch.id, name: branch.name }))),
+    [options.branches],
+  );
+  const assignedStaffOptions = useMemo(
+    () => sortedSelectOptions((options.assignableUsers ?? []).map((user) => ({ id: user.id, name: user.name }))),
+    [options.assignableUsers],
+  );
 
   const [deptOpen, setDeptOpen] = useState(false);
   const [statusModalOpen, setStatusModalOpen] = useState(false);
@@ -200,6 +213,7 @@ export default function TicketIndex() {
       start_date: '',
       end_date: '',
       requestor_branch_id: 'all',
+      assigned_to: 'all',
     });
     router.get('/tickets', {}, { replace: true });
   };
@@ -325,19 +339,18 @@ export default function TicketIndex() {
               </div>
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Requestor Branch</label>
-                <Select value={params.requestor_branch_id} onValueChange={(v) => setParams({ ...params, requestor_branch_id: v })}>
-                  <SelectTrigger className="bg-white border-slate-200">
-                    <SelectValue placeholder="All" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all">All</SelectItem>
-                    {options.branches?.map((b) => (
-                      <SelectItem key={b.id} value={String(b.id)}>
-                        {b.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <SearchableSelect
+                  options={branchOptions}
+                  value={params.requestor_branch_id}
+                  onValueChange={(value) => setParams({ ...params, requestor_branch_id: value || 'all' })}
+                  placeholder="All"
+                  searchPlaceholder="Search branches..."
+                  emptyText="No branch found."
+                  allowAll
+                  allLabel="All"
+                  className="w-full bg-white border-slate-200"
+                  maxDisplay={branchOptions.length || 1}
+                />
               </div>
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Priority</label>
@@ -375,7 +388,23 @@ export default function TicketIndex() {
             </div>
 
             {/* Row 2 */}
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 xl:grid-cols-5 gap-3 items-end">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3 items-end">
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Assigned Staff</label>
+                <SearchableSelect
+                  options={assignedStaffOptions}
+                  value={params.assigned_to}
+                  onValueChange={(value) => setParams({ ...params, assigned_to: value || 'all' })}
+                  placeholder="All"
+                  searchPlaceholder="Search staff..."
+                  emptyText="No staff found."
+                  allowAll
+                  allLabel="All"
+                  className="w-full bg-white border-slate-200"
+                  maxDisplay={assignedStaffOptions.length || 1}
+                />
+              </div>
+
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Fiscal Year</label>
                 <Select
