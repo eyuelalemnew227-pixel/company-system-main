@@ -43,4 +43,14 @@ class EvaluationPeriod extends Model
     {
         return $this->hasMany(EvaluationResponse::class);
     }
+
+    public function evalResponses(): HasMany
+    {
+        return $this->hasMany(EvalResponse::class, 'eval_period_id');
+    }
+
+    public function evalDeletedResponses(): HasMany
+    {
+        return $this->hasMany(EvalDeletedResponse::class, 'eval_period_id');
+    }
 }

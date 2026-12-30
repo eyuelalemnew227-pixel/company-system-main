@@ -29,6 +29,7 @@ class DatabaseSeeder extends Seeder
             PreOrderCostPermissionSeeder::class,
             PreOrderTargetPermissionSeeder::class,
             BankPermissionSeeder::class,
+            EvalStructureSeeder::class,
         ]);
     }
 }

@@ -142,10 +142,136 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::resource('fiscal-months', FiscalMonthController::class)->except(['show']);
 
     // Evaluation Periods
-    Route::resource('evaluation-periods', EvaluationPeriodController::class)->except(['show']);
+    Route::resource('evaluation-periods', EvaluationPeriodController::class)
+        ->except(['show'])
+        ->middlewareFor(['index'], 'permission:view evaluation periods')
+        ->middlewareFor(['create', 'store'], 'permission:create evaluation periods')
+        ->middlewareFor(['edit', 'update'], 'permission:update evaluation periods')
+        ->middlewareFor(['destroy'], 'permission:delete evaluation periods');
 
     // Evaluation Categories
     Route::resource('evaluation-categories', EvaluationCategoryController::class)->except(['show']);
+
+    // New position-based Evaluation module (parallel to Performance Evaluation)
+    Route::prefix('evaluation')->name('evaluation.')->group(function () {
+        Route::middleware('permission:view evaluation structure|manage evaluation structure')->group(function () {
+            Route::get('structure', [\App\Http\Controllers\Eval\EvalStructureController::class, 'index'])->name('structure.index');
+            Route::get('structure/positions/{eval_position}', [\App\Http\Controllers\Eval\EvalStructureController::class, 'showPosition'])->name('structure.positions.show');
+        });
+        Route::middleware('permission:manage evaluation structure')->group(function () {
+            Route::post('structure/units', [\App\Http\Controllers\Eval\EvalStructureController::class, 'storeUnit'])->name('structure.units.store');
+            Route::put('structure/units/{eval_unit}', [\App\Http\Controllers\Eval\EvalStructureController::class, 'updateUnit'])->name('structure.units.update');
+            Route::delete('structure/units/{eval_unit}', [\App\Http\Controllers\Eval\EvalStructureController::class, 'destroyUnit'])->name('structure.units.destroy');
+            Route::post('structure/positions', [\App\Http\Controllers\Eval\EvalStructureController::class, 'storePosition'])->name('structure.positions.store');
+            Route::put('structure/positions/{eval_position}', [\App\Http\Controllers\Eval\EvalStructureController::class, 'updatePosition'])->name('structure.positions.update');
+            Route::delete('structure/positions/{eval_position}', [\App\Http\Controllers\Eval\EvalStructureController::class, 'destroyPosition'])->name('structure.positions.destroy');
+            Route::post('structure/positions/{eval_position}/insert-above', [\App\Http\Controllers\Eval\EvalStructureController::class, 'insertBetween'])->name('structure.positions.insert-above');
+            Route::put('structure/positions/{eval_position}/question-groups', [\App\Http\Controllers\Eval\EvalStructureController::class, 'syncQuestionGroups'])->name('structure.positions.question-groups');
+        });
+
+        Route::middleware('permission:view evaluation questions|manage evaluation questions')->group(function () {
+            Route::get('questions', [\App\Http\Controllers\Eval\EvalQuestionController::class, 'index'])->name('questions.index');
+        });
+        Route::middleware('permission:manage evaluation questions')->group(function () {
+            Route::get('questions/create', [\App\Http\Controllers\Eval\EvalQuestionController::class, 'create'])->name('questions.create');
+            Route::post('questions', [\App\Http\Controllers\Eval\EvalQuestionController::class, 'store'])->name('questions.store');
+            Route::get('questions/{eval_question}/edit', [\App\Http\Controllers\Eval\EvalQuestionController::class, 'edit'])->name('questions.edit');
+            Route::put('questions/{eval_question}', [\App\Http\Controllers\Eval\EvalQuestionController::class, 'update'])->name('questions.update');
+            Route::delete('questions/{eval_question}', [\App\Http\Controllers\Eval\EvalQuestionController::class, 'destroy'])->name('questions.destroy');
+        });
+
+        Route::middleware('permission:view evaluation question groups|manage evaluation question groups')->group(function () {
+            Route::get('question-groups', [\App\Http\Controllers\Eval\EvalQuestionGroupController::class, 'index'])->name('question-groups.index');
+        });
+        Route::middleware('permission:manage evaluation question groups')->group(function () {
+            Route::get('question-groups/create', [\App\Http\Controllers\Eval\EvalQuestionGroupController::class, 'create'])->name('question-groups.create');
+            Route::post('question-groups', [\App\Http\Controllers\Eval\EvalQuestionGroupController::class, 'store'])->name('question-groups.store');
+            Route::get('question-groups/{eval_question_group}/edit', [\App\Http\Controllers\Eval\EvalQuestionGroupController::class, 'edit'])->name('question-groups.edit');
+            Route::put('question-groups/{eval_question_group}', [\App\Http\Controllers\Eval\EvalQuestionGroupController::class, 'update'])->name('question-groups.update');
+            Route::delete('question-groups/{eval_question_group}', [\App\Http\Controllers\Eval\EvalQuestionGroupController::class, 'destroy'])->name('question-groups.destroy');
+        });
+
+        Route::middleware('permission:view evaluation assignments|manage evaluation assignments')->group(function () {
+            Route::get('assignments', [\App\Http\Controllers\Eval\EvalAssignmentController::class, 'index'])->name('assignments.index');
+        });
+        Route::middleware('permission:manage evaluation assignments')->group(function () {
+            Route::get('assignments/create', [\App\Http\Controllers\Eval\EvalAssignmentController::class, 'create'])->name('assignments.create');
+            Route::post('assignments', [\App\Http\Controllers\Eval\EvalAssignmentController::class, 'store'])->name('assignments.store');
+            Route::post('assignments/{eval_position_assignment}/end', [\App\Http\Controllers\Eval\EvalAssignmentController::class, 'end'])->name('assignments.end');
+        });
+
+        Route::middleware('permission:fill evaluations')->group(function () {
+            Route::get('fill', [\App\Http\Controllers\Eval\EvalFillController::class, 'index'])->name('fill.index');
+            Route::get('fill/history', [\App\Http\Controllers\Eval\EvalFillController::class, 'history'])->name('fill.history');
+            Route::get('fill/history/{eval_response}', [\App\Http\Controllers\Eval\EvalFillController::class, 'showHistory'])->name('fill.history.show');
+            Route::get('fill/history/{eval_response}/edit', [\App\Http\Controllers\Eval\EvalFillController::class, 'editHistory'])->name('fill.history.edit');
+            Route::put('fill/history/{eval_response}', [\App\Http\Controllers\Eval\EvalFillController::class, 'updateHistory'])->name('fill.history.update');
+            Route::delete('fill/history/{eval_response}', [\App\Http\Controllers\Eval\EvalFillController::class, 'destroyHistory'])->name('fill.history.destroy');
+            Route::get('fill/{eval_period}/{eval_question_group}/unit/{eval_unit}', [\App\Http\Controllers\Eval\EvalFillController::class, 'showUnit'])
+                ->name('fill.unit.show');
+            Route::post('fill/{eval_period}/{eval_question_group}/unit/{eval_unit}', [\App\Http\Controllers\Eval\EvalFillController::class, 'storeUnit'])
+                ->name('fill.unit.store');
+            Route::get('fill/{eval_period}/{eval_question_group}/{evaluatee_assignment}', [\App\Http\Controllers\Eval\EvalFillController::class, 'show'])
+                ->whereNumber('evaluatee_assignment')
+                ->name('fill.show');
+            Route::post('fill/{eval_period}/{eval_question_group}/{evaluatee_assignment}', [\App\Http\Controllers\Eval\EvalFillController::class, 'store'])
+                ->whereNumber('evaluatee_assignment')
+                ->name('fill.store');
+        });
+
+        Route::middleware('permission:view evaluation results')->group(function () {
+            Route::get('results', [\App\Http\Controllers\Eval\EvalResultController::class, 'index'])->name('results.index');
+            Route::get('results/{eval_response}', [\App\Http\Controllers\Eval\EvalResultController::class, 'show'])->name('results.show');
+            Route::post('results/{eval_response}/accept', [\App\Http\Controllers\Eval\EvalResultController::class, 'accept'])->name('results.accept');
+            Route::post('results/{eval_response}/reject', [\App\Http\Controllers\Eval\EvalResultController::class, 'reject'])->name('results.reject');
+        });
+
+        Route::middleware('permission:view rejected evaluation reviews')->group(function () {
+            Route::get('rejected', [\App\Http\Controllers\Eval\EvalRejectedController::class, 'index'])->name('rejected.index');
+            Route::get('rejected/{eval_response}', [\App\Http\Controllers\Eval\EvalRejectedController::class, 'show'])->name('rejected.show');
+            Route::post('rejected/{eval_response}/approve', [\App\Http\Controllers\Eval\EvalRejectedController::class, 'approve'])->name('rejected.approve');
+            Route::delete('rejected/{eval_response}', [\App\Http\Controllers\Eval\EvalRejectedController::class, 'cancel'])->name('rejected.cancel');
+        });
+
+        Route::middleware('permission:view evaluation records')->group(function () {
+            Route::get('records', [\App\Http\Controllers\Eval\EvalRecordController::class, 'index'])->name('records.index');
+            Route::get('records/{eval_response}', [\App\Http\Controllers\Eval\EvalRecordController::class, 'show'])->name('records.show');
+        });
+        Route::middleware('permission:update evaluation records')->group(function () {
+            Route::get('records/{eval_response}/edit', [\App\Http\Controllers\Eval\EvalRecordController::class, 'edit'])->name('records.edit');
+            Route::put('records/{eval_response}', [\App\Http\Controllers\Eval\EvalRecordController::class, 'update'])->name('records.update');
+        });
+        Route::middleware('permission:delete evaluation records')->group(function () {
+            Route::delete('records/{eval_response}', [\App\Http\Controllers\Eval\EvalRecordController::class, 'destroy'])->name('records.destroy');
+        });
+        Route::middleware('permission:view deleted evaluations')->group(function () {
+            Route::get('deleted', [\App\Http\Controllers\Eval\EvalDeletedRecordController::class, 'index'])->name('records.deleted');
+        });
+        Route::middleware('permission:restore deleted evaluations')->group(function () {
+            Route::post('deleted/{eval_deleted_response}/restore', [\App\Http\Controllers\Eval\EvalDeletedRecordController::class, 'restore'])->name('records.deleted.restore');
+        });
+
+        Route::middleware('permission:view evaluation completion')->group(function () {
+            Route::get('completion', [\App\Http\Controllers\Eval\EvalCompletionController::class, 'index'])->name('completion.index');
+        });
+
+        Route::middleware('permission:view evaluation reports')->group(function () {
+            Route::get('reports', [\App\Http\Controllers\Eval\EvalReportController::class, 'index'])->name('reports.index');
+            Route::get('employee-evaluations', [\App\Http\Controllers\Eval\EvalEmployeeEvaluationController::class, 'index'])->name('employee-evaluations.index');
+            Route::get('employee-evaluations/head-office', [\App\Http\Controllers\Eval\EvalEmployeeEvaluationController::class, 'headOffice'])->name('employee-evaluations.head-office');
+            Route::get('employee-evaluations/head-office/details', [\App\Http\Controllers\Eval\EvalEmployeeEvaluationController::class, 'headOfficeDetails'])->name('employee-evaluations.head-office.details');
+            Route::get('employee-evaluations/head-office/export', [\App\Http\Controllers\Eval\EvalEmployeeEvaluationController::class, 'headOfficeExport'])->name('employee-evaluations.head-office.export');
+            Route::get('employee-evaluations/branch-managers', [\App\Http\Controllers\Eval\EvalEmployeeEvaluationController::class, 'branchManagers'])->name('employee-evaluations.branch-managers');
+            Route::get('employee-evaluations/branch-managers/details', [\App\Http\Controllers\Eval\EvalEmployeeEvaluationController::class, 'branchManagerDetails'])->name('employee-evaluations.branch-managers.details');
+            Route::get('employee-evaluations/branch-managers/export', [\App\Http\Controllers\Eval\EvalEmployeeEvaluationController::class, 'branchManagersExport'])->name('employee-evaluations.branch-managers.export');
+            Route::get('employee-evaluations/champions', [\App\Http\Controllers\Eval\EvalEmployeeEvaluationController::class, 'champions'])->name('employee-evaluations.champions');
+            Route::get('employee-evaluations/champions/details', [\App\Http\Controllers\Eval\EvalEmployeeEvaluationController::class, 'championsDetails'])->name('employee-evaluations.champions.details');
+            Route::get('employee-evaluations/champions/export', [\App\Http\Controllers\Eval\EvalEmployeeEvaluationController::class, 'championsExport'])->name('employee-evaluations.champions.export');
+            Route::get('employee-evaluations/consolidated', [\App\Http\Controllers\Eval\EvalEmployeeEvaluationController::class, 'consolidated'])->name('employee-evaluations.consolidated');
+            Route::get('employee-evaluations/consolidated/details', [\App\Http\Controllers\Eval\EvalEmployeeEvaluationController::class, 'consolidatedDetails'])->name('employee-evaluations.consolidated.details');
+            Route::get('employee-evaluations/consolidated/export', [\App\Http\Controllers\Eval\EvalEmployeeEvaluationController::class, 'consolidatedExport'])->name('employee-evaluations.consolidated.export');
+        });
+    });
 
     // Child Categories
     Route::middleware('permission:view child categories')->group(function () {

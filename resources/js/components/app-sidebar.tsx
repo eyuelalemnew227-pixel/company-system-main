@@ -164,6 +164,24 @@ const baseSections: NavSection[] = [
     ],
   },
   {
+    label: 'Evaluation',
+    icon: Network,
+    items: [
+      { title: 'Structure', href: '/evaluation/structure', icon: Network, permission: 'view evaluation structure|manage evaluation structure' },
+      { title: 'Questions', href: '/evaluation/questions', icon: FileQuestion, permission: 'view evaluation questions|manage evaluation questions' },
+      { title: 'Question Groups', href: '/evaluation/question-groups', icon: FolderKey, permission: 'view evaluation question groups|manage evaluation question groups' },
+      { title: 'Position Assignments', href: '/evaluation/assignments', icon: Users, permission: 'view evaluation assignments|manage evaluation assignments' },
+      { title: 'Fill Evaluation', href: '/evaluation/fill', icon: ClipboardCheck, permission: 'fill evaluations' },
+      { title: 'Evaluation History', href: '/evaluation/fill/history', icon: History, permission: 'fill evaluations' },
+      { title: 'My Results', href: '/evaluation/results', icon: Award, permission: 'view evaluation results' },
+      { title: 'Records', href: '/evaluation/records', icon: ListChecks, permission: 'view evaluation records' },
+      { title: 'Deleted Records', href: '/evaluation/deleted', icon: History, permission: 'view deleted evaluations' },
+      { title: 'Completion', href: '/evaluation/completion', icon: BarChart3, permission: 'view evaluation completion' },
+      { title: 'Reports', href: '/evaluation/reports', icon: FileText, permission: 'view evaluation reports' },
+      { title: 'Employee Evaluations', href: '/evaluation/employee-evaluations', icon: BarChart3, permission: 'view evaluation reports' },
+    ],
+  },
+  {
     label: 'Performance Evaluation',
     icon: TrendingUp,
     items: [

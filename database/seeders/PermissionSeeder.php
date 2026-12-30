@@ -51,6 +51,16 @@ class PermissionSeeder extends Seeder
         Permission::firstOrCreate(['name' => 'update positions']);
         Permission::firstOrCreate(['name' => 'delete positions']);
 
+        // New Evaluation module (position-based)
+        Permission::firstOrCreate(['name' => 'view evaluation structure']);
+        Permission::firstOrCreate(['name' => 'manage evaluation structure']);
+        Permission::firstOrCreate(['name' => 'view evaluation questions']);
+        Permission::firstOrCreate(['name' => 'manage evaluation questions']);
+        Permission::firstOrCreate(['name' => 'view evaluation question groups']);
+        Permission::firstOrCreate(['name' => 'manage evaluation question groups']);
+        Permission::firstOrCreate(['name' => 'view evaluation assignments']);
+        Permission::firstOrCreate(['name' => 'manage evaluation assignments']);
+
         // Employees
         Permission::firstOrCreate(['name' => 'view employees']);
         Permission::firstOrCreate(['name' => 'create employees']);

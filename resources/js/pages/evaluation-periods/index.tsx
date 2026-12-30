@@ -33,7 +33,7 @@ const breadcrumbs: BreadcrumbItem[] = [
 
 export default function Index({ evaluationPeriods, request }: Props) {
     const { auth } = usePage<PageProps>().props;
-    const { flash } = usePage<{ flash: { message?: string } }>().props;
+    const { flash } = usePage<{ flash: { message?: string; error?: string } }>().props;
     const [search, setSearch] = useState(request.search || '');
     const [statusFilter, setStatusFilter] = useState(request.status || 'all');
 
@@ -41,7 +41,10 @@ export default function Index({ evaluationPeriods, request }: Props) {
         if (flash.message) {
             toast.success(flash.message);
         }
-    }, [flash.message]);
+        if (flash.error) {
+            toast.error(flash.error);
+        }
+    }, [flash.message, flash.error]);
 
     function submitSearch(e: React.FormEvent) {
         e.preventDefault();
@@ -49,7 +52,7 @@ export default function Index({ evaluationPeriods, request }: Props) {
     }
 
     const handleDelete = (id: number) => {
-        if (confirm('Are you sure you want to delete this evaluation period?')) {
+        if (confirm('Delete this evaluation period? Periods with submitted evaluations cannot be deleted.')) {
             router.delete(route('evaluation-periods.destroy', id));
         }
     };

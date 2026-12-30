@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\EvaluationPeriod;
 use App\Models\FiscalYear;
 use App\Models\FiscalMonth;
+use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 
@@ -23,6 +24,7 @@ class EvaluationPeriodController extends Controller
                           $q->where('name', 'like', "%{$search}%");
                       });
             })
+            ->latest()
             ->paginate(10)
             ->withQueryString();
 
@@ -87,7 +89,17 @@ class EvaluationPeriodController extends Controller
 
     public function destroy(EvaluationPeriod $evaluationPeriod)
     {
-        $evaluationPeriod->delete();
+        if ($evaluationPeriod->evalResponses()->exists() || $evaluationPeriod->evalDeletedResponses()->exists()) {
+            return redirect()->route('evaluation-periods.index')
+                ->with('error', 'This evaluation period cannot be deleted because evaluation records still use it.');
+        }
+
+        try {
+            $evaluationPeriod->delete();
+        } catch (QueryException) {
+            return redirect()->route('evaluation-periods.index')
+                ->with('error', 'This evaluation period cannot be deleted because evaluation records still use it.');
+        }
 
         return redirect()->route('evaluation-periods.index')
             ->with('message', 'Evaluation Period deleted successfully!');
