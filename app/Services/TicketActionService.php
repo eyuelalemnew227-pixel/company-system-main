@@ -11,6 +11,7 @@ use App\Models\TicketNotification;
 use App\Models\TicketStatusHistory;
 use App\Models\User;
 use Carbon\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -278,6 +279,32 @@ class TicketActionService
         if (!empty($rows)) {
             TicketNotification::insert($rows);
         }
+    }
+
+    /**
+     * Staff the website ticket page offers when assigning a ticket.
+     */
+    public function assignableStaffOptions(Ticket $ticket): Collection
+    {
+        $staffOptions = User::where('users.is_active', true)
+            ->whereHas('employee', fn ($sq) => $sq->where('status', 'active'))
+            ->where(function ($q) use ($ticket) {
+                $q->whereHas('employee', fn ($sq) => $sq->where('department_id', $ticket->department_id)->where('status', 'active'))
+                    ->orWhereHas('roles', fn ($sq) => $sq->whereIn('name', ['Super Admin', 'Ticket Super Admin', 'IT Staff', 'Staff', 'Technician']));
+            })
+            ->select('users.id', 'users.name', 'users.email')
+            ->orderBy('users.name')
+            ->get();
+
+        if ($staffOptions->isEmpty()) {
+            $staffOptions = User::where('users.is_active', true)
+                ->whereHas('employee', fn ($q) => $q->where('status', 'active'))
+                ->select('id', 'name', 'email')
+                ->orderBy('name')
+                ->get();
+        }
+
+        return $staffOptions;
     }
 
     public function departmentManagerUserIds(int $departmentId): array

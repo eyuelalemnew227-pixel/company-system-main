@@ -125,13 +125,13 @@ class TelegramTicketNotificationService
             $row = [];
             if ($recipientRole === 'manager') {
                 if ($statusVal === 'pending_approval') {
-                    $row[] = ['text' => "👍 Approve & Assign Tech", 'callback_data' => "t_asgn_list_{$ticket->id}"];
+                    $row[] = ['text' => "👍 Approve & Assign Staff", 'callback_data' => "t_asgn_list_{$ticket->id}"];
                     $row[] = ['text' => "❌ Reject", 'callback_data' => "t_st_{$ticket->id}_rejected"];
                 } elseif ($statusVal === 'ticket_approved') {
                     $row[] = ['text' => "🔒 Close Ticket", 'callback_data' => "t_st_{$ticket->id}_closed"];
                 } else {
                     $row[] = ['text' => "🔄 Change Status", 'callback_data' => "t_st_menu_{$ticket->id}"];
-                    $row[] = ['text' => "👨‍🔧 Reassign Tech", 'callback_data' => "t_asgn_list_{$ticket->id}"];
+                    $row[] = ['text' => "👤 Reassign Staff", 'callback_data' => "t_asgn_list_{$ticket->id}"];
                 }
             } elseif ($recipientRole === 'requestor') {
                 if ($statusVal === 'done') {

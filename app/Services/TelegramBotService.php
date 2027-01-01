@@ -1245,7 +1245,9 @@ class TelegramBotService
         }
 
         if (str_starts_with($data, 't_asgn_list_')) {
-            $ticketId = (int) str_replace('t_asgn_list_', '', $data);
+            $parts = explode('_', str_replace('t_asgn_list_', '', $data));
+            $ticketId = (int) ($parts[0] ?? 0);
+            $page = max(0, (int) ($parts[1] ?? 0));
             $ticket = Ticket::find($ticketId);
             $user = $this->resolveUserFromChatId($chatId);
             if (!$ticket || !$user) {
@@ -1253,38 +1255,43 @@ class TelegramBotService
             }
 
             if (!$this->canUserAssignTicket($user, $ticket)) {
-                $this->sendMessage($chatId, "⚠️ You do not have permission to assign technicians to Ticket #{$ticketId}.");
+                $this->sendMessage($chatId, "⚠️ You do not have permission to assign staff to Ticket #{$ticketId}.");
                 return;
             }
 
-            $techs = User::select('users.id', 'users.name', 'users.email')
-                ->leftJoin('employees', 'users.employee_id', '=', 'employees.id')
-                ->where('users.is_active', true)
-                ->where(function ($q) use ($ticket) {
-                    $q->where('employees.department_id', $ticket->department_id)
-                        ->orWhereHas('roles', fn($rq) => $rq->whereIn('name', ['Ticket Technician', 'Technician', 'Staff']));
-                })
-                ->orderBy('users.name')
-                ->take(10)
-                ->get();
+            $staff = app(TicketActionService::class)->assignableStaffOptions($ticket);
+            $perPage = 10;
+            $totalPages = max(1, (int) ceil($staff->count() / $perPage));
+            $page = min($page, $totalPages - 1);
+            $pageStaff = $staff->slice($page * $perPage, $perPage)->values();
 
-            if ($techs->isEmpty()) {
-                $techs = User::where('users.is_active', true)->orderBy('name')->take(10)->get();
+            $staffBtns = [];
+            foreach ($pageStaff as $member) {
+                $staffBtns[] = ['text' => "👤 " . e($member->name), 'callback_data' => "t_doasgn_{$ticketId}_{$member->id}"];
             }
 
-            $techBtns = [];
-            foreach ($techs as $tech) {
-                $techBtns[] = ['text' => "👤 " . e($tech->name), 'callback_data' => "t_doasgn_{$ticketId}_{$tech->id}"];
+            $buttons = array_chunk($staffBtns, 2);
+            if ($totalPages > 1) {
+                $nav = [];
+                if ($page > 0) {
+                    $nav[] = ['text' => '⬅️ Previous', 'callback_data' => "t_asgn_list_{$ticketId}_" . ($page - 1)];
+                }
+                if ($page < $totalPages - 1) {
+                    $nav[] = ['text' => 'Next ➡️', 'callback_data' => "t_asgn_list_{$ticketId}_" . ($page + 1)];
+                }
+                if (!empty($nav)) {
+                    $buttons[] = $nav;
+                }
             }
-
-            // 2-column grid layout for tech assignment
-            $buttons = array_chunk($techBtns, 2);
             $buttons[] = [['text' => "❌ Cancel", 'callback_data' => "t_cancel"]];
 
+            $pageLabel = $totalPages > 1 ? "\nPage " . ($page + 1) . " of {$totalPages}" : '';
+            $prompt = "👤 <b>ASSIGN STAFF</b>\n\nSelect a staff member to assign to Ticket <b>#{$ticketId}</b>:{$pageLabel}";
+
             if ($messageId) {
-                $this->editMessageText($chatId, $messageId, "👨‍🔧 <b>ASSIGN TECHNICIAN</b>\n\nSelect a technical staff member to assign to Ticket <b>#{$ticketId}</b>:", ['inline_keyboard' => $buttons]);
+                $this->editMessageText($chatId, $messageId, $prompt, ['inline_keyboard' => $buttons]);
             } else {
-                $this->sendMessage($chatId, "👨‍🔧 <b>ASSIGN TECHNICIAN</b>\n\nSelect a technical staff member to assign to Ticket <b>#{$ticketId}</b>:", ['inline_keyboard' => $buttons]);
+                $this->sendMessage($chatId, $prompt, ['inline_keyboard' => $buttons]);
             }
             return;
         }
@@ -1303,7 +1310,7 @@ class TelegramBotService
             }
 
             if (!$this->canUserAssignTicket($user, $ticket)) {
-                $this->sendMessage($chatId, "⚠️ You do not have permission to assign technicians to Ticket #{$ticketId}.");
+                $this->sendMessage($chatId, "⚠️ You do not have permission to assign staff to Ticket #{$ticketId}.");
                 return;
             }
 
@@ -1311,7 +1318,7 @@ class TelegramBotService
                 $actionService = app(TicketActionService::class);
                 $actionService->assign($ticket, $techUser, $user);
 
-                $msgText = "✅ Technician <b>" . e($techUser->name) . "</b> has been successfully assigned to Ticket <b>#{$ticketId}</b>!";
+                $msgText = "✅ Staff <b>" . e($techUser->name) . "</b> has been successfully assigned to Ticket <b>#{$ticketId}</b>!";
                 if ($messageId) {
                     $this->editMessageText($chatId, $messageId, $msgText);
                 } else {
@@ -1319,7 +1326,7 @@ class TelegramBotService
                 }
             } catch (\Exception $e) {
                 Log::error("Telegram t_doasgn error: {$e->getMessage()}");
-                $this->sendMessage($chatId, "⚠️ Failed to assign technician: " . e($e->getMessage()));
+                $this->sendMessage($chatId, "⚠️ Failed to assign staff: " . e($e->getMessage()));
             }
             return;
         }
@@ -1970,7 +1977,7 @@ class TelegramBotService
                 }
             } elseif ($abilities['hasManagerPower']) {
                 if ($statusVal === 'pending_approval') {
-                    $actionRow[] = ['text' => "👍 Approve & Assign Tech", 'callback_data' => "t_asgn_list_{$ticket->id}"];
+                    $actionRow[] = ['text' => "👍 Approve & Assign Staff", 'callback_data' => "t_asgn_list_{$ticket->id}"];
                     $actionRow[] = ['text' => "❌ Reject", 'callback_data' => "t_st_{$ticket->id}_rejected"];
                 } elseif ($statusVal === 'ticket_approved') {
                     $actionRow[] = ['text' => "🔒 Close Ticket", 'callback_data' => "t_st_{$ticket->id}_closed"];
@@ -1978,7 +1985,7 @@ class TelegramBotService
                     if (!empty($availableStatuses)) {
                         $actionRow[] = ['text' => "🔄 Change Status", 'callback_data' => "t_st_menu_{$ticket->id}"];
                     }
-                    $actionRow[] = ['text' => "👨‍🔧 Reassign Tech", 'callback_data' => "t_asgn_list_{$ticket->id}"];
+                    $actionRow[] = ['text' => "👤 Reassign Staff", 'callback_data' => "t_asgn_list_{$ticket->id}"];
                 }
             } else {
                 if (!empty($availableStatuses)) {

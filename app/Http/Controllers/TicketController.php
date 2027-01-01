@@ -503,23 +503,7 @@ class TicketController extends Controller
             'hiringActions.user:id,name',
         ]);
         $currentAssignment = $ticket->assignments()->where('is_current', true)->with('assignee')->first();
-        $staffOptions = User::where('users.is_active', true)
-            ->whereHas('employee', fn ($sq) => $sq->where('status', 'active'))
-            ->where(function ($q) use ($ticket) {
-                $q->whereHas('employee', fn($sq) => $sq->where('department_id', $ticket->department_id)->where('status', 'active'))
-                  ->orWhereHas('roles', fn($sq) => $sq->whereIn('name', ['Super Admin', 'Ticket Super Admin', 'IT Staff', 'Staff', 'Technician']));
-            })
-            ->select('users.id', 'users.name', 'users.email')
-            ->orderBy('users.name')
-            ->get();
-
-        if ($staffOptions->isEmpty()) {
-            $staffOptions = User::where('users.is_active', true)
-                ->whereHas('employee', fn ($q) => $q->where('status', 'active'))
-                ->select('id', 'name', 'email')
-                ->orderBy('name')
-                ->get();
-        }
+        $staffOptions = $this->actionService->assignableStaffOptions($ticket);
 
         $user = $request->user();
         $managerUserIds = $this->actionService->departmentManagerUserIds($ticket->department_id);
