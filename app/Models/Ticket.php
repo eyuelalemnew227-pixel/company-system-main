@@ -50,6 +50,9 @@ class Ticket extends Model
         'in_progress_at',
         'done_at',
         'closed_at',
+        'hold_at',
+        'escalation_at',
+        'rejection_at',
         'parent_ticket_id',
         'fiscal_year_id',
         'fiscal_month_id',
@@ -70,6 +73,9 @@ class Ticket extends Model
         'in_progress_at' => 'datetime',
         'done_at' => 'datetime',
         'closed_at' => 'datetime',
+        'hold_at' => 'datetime',
+        'escalation_at' => 'datetime',
+        'rejection_at' => 'datetime',
         'severity' => TicketSeverity::class,
         'priority' => TicketPriority::class,
         'status' => TicketStatus::class,
@@ -179,25 +185,18 @@ class Ticket extends Model
         $isClosedOrRejected = in_array($this->status, [TicketStatus::Rejected, TicketStatus::Closed]);
         $isPendingOrDone = in_array($this->status, [TicketStatus::PendingApproval, TicketStatus::Done]);
 
-        $canAssign = ($hasManagerPower || $user->can('ticket.assign')) && !$isClosedOrRejected;
-        $canClose = ($hasManagerPower || $user->can('ticket.close')) && !$isClosedOrRejected;
-        $canApprove = ($hasManagerPower || $user->can('ticket.approve')) && !$isClosedOrRejected;
-        $canReject = ($hasManagerPower || $user->can('ticket.reject')) && !$isClosedOrRejected;
+        $availableStatuses = app(\App\Services\TicketStatusService::class)->getAvailableStatusesForUser($user, $this);
 
-        $canUpdateStatusPermission = $user->can('ticket.status.update')
-            || $user->can('ticket.done')
-            || $user->can('ticket.escalate')
-            || $user->can('ticket.pending')
-            || $canApprove
-            || $canReject
-            || $canClose;
-
-        $canUpdateStatus = ($isAssignee || $hasManagerPower || $canUpdateStatusPermission) && !$isClosedOrRejected;
+        $canAssign = $user->can('assign', $this);
+        $canClose = $this->status === TicketStatus::TicketApproved && ($hasManagerPower || $user->can('ticket.close'));
+        $canApprove = $this->status === TicketStatus::PendingApproval && ($hasManagerPower || $user->can('ticket.approve'));
+        $canReject = $this->status === TicketStatus::PendingApproval && ($hasManagerPower || $user->can('ticket.reject'));
+        $canUpdateStatus = !empty($availableStatuses) && !$isClosedOrRejected;
 
         $isRequestor = (int) $this->user_id === (int) $user->id;
 
-        $canApproveReject = (($canApprove || $canReject || $canClose || $hasManagerPower) && $isPendingOrDone)
-            || ($this->status === TicketStatus::Done && $isRequestor);
+        $canApproveReject = (($canApprove || $canReject) && $this->status === TicketStatus::PendingApproval)
+            || ($this->status === TicketStatus::Done && ($isRequestor || $isSuperAdmin));
 
         return [
             'canAssign' => $canAssign,
@@ -206,6 +205,7 @@ class Ticket extends Model
             'canReject' => $canReject,
             'canUpdateStatus' => $canUpdateStatus,
             'canApproveReject' => $canApproveReject,
+            'isAssignee' => $isAssignee,
             'canRate' => $this->status === TicketStatus::TicketApproved
                 && ($isRequestor || $user->can('ticket.rate'))
                 && $this->ratings()->doesntExist(),

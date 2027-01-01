@@ -508,7 +508,7 @@ class TicketController extends Controller
         $user = $request->user();
         $managerUserIds = $this->actionService->departmentManagerUserIds($ticket->department_id);
         $isManager = in_array($user->id, $managerUserIds);
-        $isAssignee = $currentAssignment && $currentAssignment->assigned_to === $user->id;
+        $isAssignee = $currentAssignment && (int) $currentAssignment->assigned_to === (int) $user->id;
         $hiringActionsLocked = in_array($ticket->status, [TicketStatus::TicketApproved, TicketStatus::Closed], true);
 
         // Also allow super admin or users with specific permission to be seen as managers for workflow
@@ -616,15 +616,7 @@ class TicketController extends Controller
 
     public function canUserAssignTicket(User $user, Ticket $ticket): bool
     {
-        $managerUserIds = $this->actionService->departmentManagerUserIds($ticket->department_id);
-        $isManager = in_array((int) $user->id, $managerUserIds)
-            || $user->hasRole('Ticket Super Admin')
-            || $user->hasRole('Super Admin')
-            || $user->can('ticket.assign');
-
-        $isClosedOrRejected = in_array($ticket->status->value, ['closed', 'rejected']);
-
-        return $isManager && !$isClosedOrRejected;
+        return $user->can('assign', $ticket);
     }
 
     public function downloadProductsPdf(Ticket $ticket)
@@ -695,15 +687,9 @@ class TicketController extends Controller
             $action = 'approved';
             $msg = 'Ticket approved and moved to queue.';
         } elseif ($ticket->status === TicketStatus::Done) {
-            if ($canClose) {
-                $nextStatus = TicketStatus::Closed;
-                $action = 'closed';
-                $msg = 'Ticket officially closed.';
-            } else {
-                $nextStatus = TicketStatus::TicketApproved;
-                $action = 'ticket_approved';
-                $msg = 'Ticket completion approved by Branch.';
-            }
+            $nextStatus = TicketStatus::TicketApproved;
+            $action = 'ticket_approved';
+            $msg = 'Ticket completion approved by Branch.';
         } else {
             $nextStatus = TicketStatus::Closed;
             $action = 'closed';
@@ -733,6 +719,7 @@ class TicketController extends Controller
         $reason = $request->validate(['reason' => 'required|string|max:500'])['reason'];
 
         $ticket->rejection_reason = $reason;
+        $ticket->rejection_at = now();
         $ticket->save();
 
         $nextStatus = $ticket->status === TicketStatus::PendingApproval
@@ -1041,6 +1028,10 @@ class TicketController extends Controller
     {
         $this->authorize('rate', $ticket);
 
+        if (!in_array($ticket->status, [TicketStatus::Done, TicketStatus::TicketApproved], true)) {
+            return back()->withErrors(['status' => 'Only completed tickets can be rated and closed.']);
+        }
+
         $request->validate([
             'rating' => 'required|integer|min:1|max:5',
             'comment' => 'nullable|string|max:1000',
@@ -1048,22 +1039,25 @@ class TicketController extends Controller
 
         $actor = auth()->user();
 
-        \App\Models\TicketRating::create([
-            'ticket_id' => $ticket->id,
-            'user_id' => $actor->id,
-            'branch_id' => $ticket->requestor_branch_id,
-            'stars' => (int) $request->input('rating'),
-            'comment' => $request->input('comment'),
-        ]);
+        DB::transaction(function () use ($ticket, $actor, $request) {
+            \App\Models\TicketRating::create([
+                'ticket_id' => $ticket->id,
+                'user_id' => $actor->id,
+                'stars' => (int) $request->input('rating'),
+                'comment' => $request->input('comment'),
+            ]);
 
-        $this->actionService->setStatus(
-            $ticket,
-            \App\Enums\TicketStatus::TicketApproved,
-            $actor,
-            'Approved and rated by requester.'
-        );
+            $this->actionService->setStatus(
+                $ticket,
+                TicketStatus::Closed,
+                $actor,
+                'Rated and closed by branch manager.',
+                [],
+                'closed'
+            );
+        });
 
-        return back()->with('message', 'Thank you! Ticket completion approved and rated successfully.');
+        return back()->with('message', 'Thank you! Ticket rated and closed successfully.');
     }
 
     private function isActiveEmployeeUser(User $user): bool

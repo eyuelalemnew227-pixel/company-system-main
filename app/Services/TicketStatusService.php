@@ -107,83 +107,64 @@ class TicketStatusService
     }
 
     /**
-     * Get list of statuses available to a specific user for a ticket based on workflow state and granted permissions.
+     * Get list of statuses available to a specific user for a ticket based on the step-by-step workflow.
      */
     public function getAvailableStatusesForUser(\App\Models\User $user, Ticket $ticket): array
     {
         $statusVal = is_object($ticket->status) ? $ticket->status->value : (string) $ticket->status;
 
-        if (in_array($statusVal, ['closed', 'rejected'], true)) {
+        if (in_array($statusVal, [TicketStatus::Closed->value, TicketStatus::Rejected->value], true)) {
             return [];
         }
 
-        $allowedTransitions = $this->getAllowedTransitions($ticket->status);
-
-        // Super Admin has unrestricted managerial access to all valid transitions for the current state
-        if ($user->hasRole('Super Admin')) {
-            return array_values($allowedTransitions);
-        }
-
+        $isSuperAdmin = $user->hasRole('Super Admin') || $user->hasRole('Ticket Super Admin');
+        $isManager = $user->isManagerOfDepartment($ticket->department_id);
+        $isAssignee = $ticket->assignments()->where('is_current', true)->where('assigned_to', $user->id)->exists();
         $isRequestor = (int) $ticket->user_id === (int) $user->id
             || ($ticket->requestor_branch_id && $user->employee?->branch_id && (int) $ticket->requestor_branch_id === (int) $user->employee->branch_id);
 
-        $available = [];
+        $available = match ($statusVal) {
+            // Step 1: Manager can only Approve or Reject (no dropdown, no assign yet)
+            TicketStatus::PendingApproval->value => ($isManager || $isSuperAdmin || $user->can('ticket.approve') || $user->can('ticket.reject'))
+                ? [TicketStatus::Approved->value, TicketStatus::Rejected->value]
+                : [],
 
-        // ticket.close: can transition to Closed
-        if ($user->can('ticket.close') && in_array(TicketStatus::Closed->value, $allowedTransitions, true)) {
-            $available[] = TicketStatus::Closed->value;
-        }
+            // Step 2: Approved -> Manager assigns staff via the Assign dropdown (no status buttons)
+            TicketStatus::Approved->value => [],
 
-        // ticket.done: can mark ticket as Done
-        if ($user->can('ticket.done') && in_array(TicketStatus::Done->value, $allowedTransitions, true)) {
-            $available[] = TicketStatus::Done->value;
-        }
+            // Step 3: Assigned -> Only the assigned staff (or Super Admin) can click In Progress
+            TicketStatus::NotStarted->value => ($isAssignee || $isSuperAdmin)
+                ? [TicketStatus::InProgress->value]
+                : [],
 
-        // ticket.pending: can place ticket on Hold
-        if ($user->can('ticket.pending') && in_array(TicketStatus::Hold->value, $allowedTransitions, true)) {
-            $available[] = TicketStatus::Hold->value;
-        }
+            // Step 4: In Progress -> Only the assigned staff (or Super Admin) can mark Done, Hold, or Escalate
+            TicketStatus::InProgress->value => ($isAssignee || $isSuperAdmin)
+                ? [TicketStatus::Done->value, TicketStatus::Hold->value, TicketStatus::Escalated->value]
+                : [],
 
-        // ticket.escalate: can escalate ticket
-        if ($user->can('ticket.escalate') && in_array(TicketStatus::Escalated->value, $allowedTransitions, true)) {
-            $available[] = TicketStatus::Escalated->value;
-        }
+            // Step 4b: On Hold -> Assigned staff (or Super Admin) can resume In Progress, mark Done, or Escalate
+            TicketStatus::Hold->value => ($isAssignee || $isSuperAdmin)
+                ? [TicketStatus::InProgress->value, TicketStatus::Done->value, TicketStatus::Escalated->value]
+                : [],
 
-        // ticket.approve: can approve pending tickets or mark ticket_approved
-        if ($user->can('ticket.approve')) {
-            if (in_array(TicketStatus::Approved->value, $allowedTransitions, true)) {
-                $available[] = TicketStatus::Approved->value;
-            }
-            if (in_array(TicketStatus::TicketApproved->value, $allowedTransitions, true)) {
-                $available[] = TicketStatus::TicketApproved->value;
-            }
-        }
+            // Step 4c: Escalated -> Assigned staff or manager assigns another employee via the Assign dropdown
+            TicketStatus::Escalated->value => [],
 
-        // ticket.reject: can reject pending tickets or reject completion
-        if ($user->can('ticket.reject') && in_array(TicketStatus::Rejected->value, $allowedTransitions, true)) {
-            $available[] = TicketStatus::Rejected->value;
-        }
+            // Step 5: Done -> ONLY the Branch Manager / Requestor can rate & close (or reject back to In Progress)
+            TicketStatus::Done->value => $isRequestor
+                ? [TicketStatus::Closed->value, TicketStatus::InProgress->value]
+                : [],
 
-        // ticket.status.update: can move to in_progress or not_started
-        if ($user->can('ticket.status.update')) {
-            if (in_array(TicketStatus::InProgress->value, $allowedTransitions, true)) {
-                $available[] = TicketStatus::InProgress->value;
-            }
-            if (in_array(TicketStatus::NotStarted->value, $allowedTransitions, true)) {
-                $available[] = TicketStatus::NotStarted->value;
-            }
-        }
+            // Step 6: Branch Approved -> Manager (or closer / Super Admin) closes the ticket
+            TicketStatus::TicketApproved->value => ($isManager || $isSuperAdmin || $user->can('ticket.close'))
+                ? [TicketStatus::Closed->value]
+                : [],
 
-        // Requestor completion actions on done tickets
-        if ($isRequestor && $statusVal === 'done') {
-            if (in_array(TicketStatus::TicketApproved->value, $allowedTransitions, true)) {
-                $available[] = TicketStatus::TicketApproved->value;
-            }
-            if (in_array(TicketStatus::InProgress->value, $allowedTransitions, true)) {
-                $available[] = TicketStatus::InProgress->value;
-            }
-        }
+            default => [],
+        };
 
-        return array_values(array_unique($available));
+        $allowedTransitions = $this->getAllowedTransitions($ticket->status);
+
+        return array_values(array_intersect($available, $allowedTransitions));
     }
 }

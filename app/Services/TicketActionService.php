@@ -44,12 +44,17 @@ class TicketActionService
 
             if ($to === TicketStatus::Hold) {
                 $ticket->hold_reason = $reason;
+                $ticket->hold_at = now();
             }
             if ($to === TicketStatus::Escalated) {
                 $ticket->escalation_reason = $reason;
+                $ticket->escalation_at = now();
             }
-            if ($to === TicketStatus::Rejected) {
-                $ticket->rejection_reason = $reason;
+            if ($to === TicketStatus::Rejected || $action === 'rejected') {
+                if ($to === TicketStatus::Rejected || !empty(trim((string) $reason))) {
+                    $ticket->rejection_reason = $reason;
+                }
+                $ticket->rejection_at = now();
             }
 
             $ticket->save();
@@ -110,29 +115,38 @@ class TicketActionService
     public function assign(Ticket $ticket, User $assignee, User $actor): Ticket
     {
         return DB::transaction(function () use ($ticket, $assignee, $actor) {
+            $assignedAt = now();
+
             // Close previous assignments
             TicketAssignment::where('ticket_id', $ticket->id)
                 ->where('is_current', true)
-                ->update(['is_current' => false, 'unassigned_at' => Carbon::now()]);
+                ->update(['is_current' => false, 'unassigned_at' => $assignedAt]);
 
             TicketAssignment::create([
                 'ticket_id' => $ticket->id,
                 'assigned_to' => $assignee->id,
                 'assigned_by' => $actor->id,
-                'assigned_at' => now(),
+                'assigned_at' => $assignedAt,
                 'is_current' => true,
             ]);
 
+            // Always update tickets.assigned_at to the latest assignment timestamp
+            $from = $ticket->status;
+            $ticket->assigned_at = $assignedAt;
+
             // Move into NotStarted when currently PendingApproval, Approved, or Escalated
             if (in_array($ticket->status, [TicketStatus::PendingApproval, TicketStatus::Approved, TicketStatus::Escalated], true)) {
-                $from = $ticket->status;
                 $ticket->status = TicketStatus::NotStarted;
-                $ticket->assigned_at = now();
                 $ticket->save();
-                $this->logStatusHistory($ticket, $actor, $from->value, TicketStatus::NotStarted->value, 'Assigned to staff');
+                $reason = $from === TicketStatus::Escalated ? 'Reassigned to new staff after escalation' : 'Assigned to staff';
+                $this->logStatusHistory($ticket, $actor, $from->value, TicketStatus::NotStarted->value, $reason);
+            } else {
+                $ticket->save();
             }
-            $this->logActivity($ticket, $actor, 'assigned', $ticket->status->value, $ticket->status->value, null, [
+
+            $this->logActivity($ticket, $actor, 'assigned', $from->value, $ticket->status->value, null, [
                 'assigned_to' => $assignee->only(['id', 'name', 'email']),
+                'assigned_at' => $assignedAt->toDateTimeString(),
             ]);
 
             $this->notifyAssigned($ticket, $assignee, $actor);

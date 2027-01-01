@@ -16,7 +16,7 @@ import { sortedSelectOptions } from '@/lib/sorted-select-options';
 import { cn } from '@/lib/utils';
 import { type BreadcrumbItem } from '@/types';
 import { Head, Link, router, useForm, usePage } from '@inertiajs/react';
-import { Check, ChevronsUpDown, Download, Edit3, Eye, Lock, Search, XCircle } from 'lucide-react';
+import { AlertTriangle, Check, CheckCircle2, ChevronsUpDown, Download, Edit3, Eye, Lock, Pause, Play, Search, UserPlus, XCircle } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 
@@ -111,6 +111,8 @@ export default function TicketIndex() {
 
   const [selectedTicket, setSelectedTicket] = useState<Ticket | null>(null);
   const [isUpdateModalOpen, setIsUpdateModalOpen] = useState(false);
+  const [pendingReasonStatus, setPendingReasonStatus] = useState<string | null>(null);
+  const [workflowProcessing, setWorkflowProcessing] = useState(false);
   const [successModal, setSuccessModal] = useState<{
     open: boolean;
     title?: string;
@@ -127,15 +129,86 @@ export default function TicketIndex() {
 
   const handleOpenUpdateModal = (ticket: Ticket) => {
     setSelectedTicket(ticket);
-    const currentAssignee = ticket.assignments?.find((a) => a.is_current)?.assigned_to ?? '';
-    const baseStatuses = ticket.allowed_statuses ?? [];
-    const remaining = baseStatuses.filter((s: string) => s !== ticket.status);
+    setPendingReasonStatus(null);
     setUpdateData({
-      status: remaining[0] ?? '',
-      assigned_to: currentAssignee ? String(currentAssignee) : '',
+      status: '',
+      assigned_to: '',
       comment: '',
     });
     setIsUpdateModalOpen(true);
+  };
+
+  const runDirectAction = (ticket: Ticket, nextStatus: string, reason?: string) => {
+    setWorkflowProcessing(true);
+    router.post(
+      route('tickets.status', ticket.id),
+      { status: nextStatus, reason: reason || undefined },
+      {
+        preserveScroll: true,
+        onSuccess: () => {
+          setIsUpdateModalOpen(false);
+          setPendingReasonStatus(null);
+          setSelectedTicket(null);
+          resetUpdate();
+          if (nextStatus === 'ticket_approved') {
+            router.visit(route('tickets.show', ticket.id));
+            return;
+          }
+          setSuccessModal({
+            open: true,
+            title:
+              nextStatus === 'approved'
+                ? 'Ticket Approved — Ready to Assign'
+                : nextStatus === 'escalated'
+                ? 'Ticket Escalated — Assign Employee'
+                : 'Status Updated Successfully',
+            description:
+              nextStatus === 'approved'
+                ? 'Now assign a staff member to start this ticket.'
+                : nextStatus === 'escalated'
+                ? 'Open the ticket to assign another employee.'
+                : 'The ticket status has been changed to:',
+            status: nextStatus,
+          });
+        },
+        onError: (errs) => {
+          const msg = Object.values(errs)[0];
+          if (msg) toast.error(String(msg));
+        },
+        onFinish: () => setWorkflowProcessing(false),
+      }
+    );
+  };
+
+  const runDirectAssign = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedTicket || !updateData.assigned_to) return;
+    setWorkflowProcessing(true);
+    const assignedStaff = options.assignableUsers?.find((s) => String(s.id) === updateData.assigned_to)?.name ?? null;
+    router.post(
+      route('tickets.assign', selectedTicket.id),
+      { assigned_to: updateData.assigned_to },
+      {
+        preserveScroll: true,
+        onSuccess: () => {
+          setIsUpdateModalOpen(false);
+          setSelectedTicket(null);
+          resetUpdate();
+          setSuccessModal({
+            open: true,
+            title: 'Staff Assigned Successfully',
+            description: 'The ticket has been assigned to:',
+            status: 'not_started',
+            assigneeName: assignedStaff,
+          });
+        },
+        onError: (errs) => {
+          const msg = Object.values(errs)[0];
+          if (msg) toast.error(String(msg));
+        },
+        onFinish: () => setWorkflowProcessing(false),
+      }
+    );
   };
 
   const handleQuickSubmit = (e: React.FormEvent) => {
@@ -573,128 +646,251 @@ export default function TicketIndex() {
         </Card>
       </div>
 
-      <Dialog open={isUpdateModalOpen} onOpenChange={setIsUpdateModalOpen}>
+      <Dialog open={isUpdateModalOpen} onOpenChange={(open) => { setIsUpdateModalOpen(open); if (!open) setPendingReasonStatus(null); }}>
         <DialogContent className="sm:max-w-md p-6 bg-background rounded-xl border shadow-xl">
           <DialogHeader className="pb-2 border-b">
             <DialogTitle className="text-xl font-bold">
-              Update Case
+              {selectedTicket ? `Ticket #${selectedTicket.id} Action` : 'Update Case'}
             </DialogTitle>
           </DialogHeader>
 
-          <form onSubmit={handleQuickSubmit} className="space-y-4 pt-3">
-            {/* Progress / Status dropdown */}
-            <div className="space-y-1.5">
-              <label className="text-sm font-semibold text-foreground/80">Progress / Status</label>
-              <select
-                className="w-full h-11 rounded-lg border border-input bg-background px-3 py-2 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                value={updateData.status}
-                onChange={(e) => setUpdateData('status', e.target.value)}
-              >
-                {(() => {
-                  const baseStatuses = selectedTicket?.allowed_statuses ?? [];
-                  const remaining = baseStatuses.filter((s: string) => s !== selectedTicket?.status);
-                  if (remaining.length === 0) {
-                    return <option value="">No other status transitions available</option>;
-                  }
-                  return remaining.map((s: string) => (
-                    <option key={s} value={s}>
-                      {s.split('_').map((w: string) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')}
-                    </option>
-                  ));
-                })()}
-              </select>
-              {updateErrors.status && <p className="text-xs text-red-500">{updateErrors.status}</p>}
-            </div>
-
-            {/* Assignee selection */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <label className="text-sm font-semibold text-foreground/80">Assignee</label>
-                {!selectedTicket?.can_assign && (
-                  <span className="text-[10px] font-bold text-amber-800 bg-amber-100 border border-amber-300 px-2 py-0.5 rounded flex items-center gap-1">
-                    <Lock className="size-3" /> Manager Only
-                  </span>
-                )}
+          {selectedTicket && (
+            <div className="space-y-4 pt-3">
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>Current status:</span>
+                <StatusBadge status={selectedTicket.status} />
               </div>
 
-              {!selectedTicket?.can_assign ? (
-                <div className="p-3 bg-slate-100 rounded-lg text-xs text-slate-700 border border-slate-200 flex items-center gap-2.5">
-                  <Lock className="size-4 text-slate-400 shrink-0" />
-                  <span className="font-semibold truncate">
-                    {(() => {
-                      const current = selectedTicket?.assignments?.find((a: any) => a.is_current);
-                      const staff = current?.assignee
-                        ?? (options.assignableUsers ?? []).find((s: any) => String(s.id) === String(current?.assigned_to));
-                      return staff ? `${staff.name} ${staff.email ? `(${staff.email})` : ''}` : 'Unassigned (Manager assignment required)';
-                    })()}
-                  </span>
-                </div>
-              ) : (
-                <select
-                  className="w-full h-11 rounded-lg border border-input bg-background px-3 py-2 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                  value={updateData.assigned_to}
-                  onChange={(e) => setUpdateData('assigned_to', e.target.value)}
+              {/* Reason prompt for Reject / Hold / Escalate */}
+              {pendingReasonStatus ? (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!updateData.comment.trim()) return;
+                    if (pendingReasonStatus === 'reject_completion') {
+                      setWorkflowProcessing(true);
+                      router.post(
+                        route('tickets.reject-completion', selectedTicket.id),
+                        { reason: updateData.comment.trim() },
+                        {
+                          preserveScroll: true,
+                          onSuccess: () => {
+                            setIsUpdateModalOpen(false);
+                            setPendingReasonStatus(null);
+                            setSelectedTicket(null);
+                            resetUpdate();
+                            toast.success('Completion rejected; ticket reopened.');
+                          },
+                          onFinish: () => setWorkflowProcessing(false),
+                        }
+                      );
+                    } else {
+                      runDirectAction(selectedTicket, pendingReasonStatus, updateData.comment.trim());
+                    }
+                  }}
+                  className="space-y-3"
                 >
-                  <option value="">Select staff member...</option>
-                  {(() => {
-                    const current = selectedTicket?.assignments?.find((a: any) => a.is_current);
-                    const deptStaff = (options.assignableUsers ?? []).filter((u: any) =>
-                      !selectedTicket?.department_id || String(u.department_id) === String(selectedTicket.department_id)
-                    );
-                    const list = deptStaff.length > 0 ? deptStaff : (options.assignableUsers ?? []);
-                    const currentMissing = current?.assigned_to && !list.some((s: any) => String(s.id) === String(current.assigned_to));
-                    return (
-                      <>
-                        {currentMissing && (
-                          <option value={String(current.assigned_to)} disabled>
-                            {current.assignee?.name ?? 'Current assignee'}{current.assignee?.email ? ` (${current.assignee.email})` : ''}
-                          </option>
-                        )}
-                        {list.map((s: any) => (
+                  <label className="text-sm font-semibold text-foreground/80">
+                    {pendingReasonStatus === 'hold'
+                      ? 'Reason for Hold'
+                      : pendingReasonStatus === 'escalated'
+                      ? 'Reason for Escalation'
+                      : 'Reason for Rejection'}
+                  </label>
+                  <Textarea
+                    placeholder="Enter reason..."
+                    value={updateData.comment}
+                    onChange={(e) => setUpdateData('comment', e.target.value)}
+                    className="min-h-[100px] border-input rounded-lg text-sm"
+                    autoFocus
+                  />
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => setPendingReasonStatus(null)}
+                      className="flex-1 h-10"
+                    >
+                      Back
+                    </Button>
+                    <Button
+                      type="submit"
+                      disabled={!updateData.comment.trim() || workflowProcessing}
+                      className="flex-1 h-10 font-bold text-white bg-primary hover:bg-primary/90"
+                    >
+                      {workflowProcessing ? 'Saving...' : 'Confirm'}
+                    </Button>
+                  </div>
+                </form>
+              ) : selectedTicket.can_assign && (selectedTicket.status === 'approved' || selectedTicket.status === 'escalated') ? (
+                <form onSubmit={runDirectAssign} className="space-y-3">
+                  <div className="space-y-1.5">
+                    <label className="text-sm font-semibold text-foreground/80">
+                      {selectedTicket.status === 'escalated' ? 'Assign Escalated Ticket' : 'Assign Staff'}
+                    </label>
+                    <select
+                      className="w-full h-11 rounded-lg border border-input bg-background px-3 py-2 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                      value={updateData.assigned_to}
+                      onChange={(e) => setUpdateData('assigned_to', e.target.value)}
+                    >
+                      <option value="">Select employee...</option>
+                      {(() => {
+                        const deptStaff = (options.assignableUsers ?? []).filter((u: any) =>
+                          !selectedTicket?.department_id || String(u.department_id) === String(selectedTicket.department_id)
+                        );
+                        const list = deptStaff.length > 0 ? deptStaff : (options.assignableUsers ?? []);
+                        return list.map((s: any) => (
                           <option key={s.id} value={String(s.id)}>
                             {s.name} ({s.email})
                           </option>
-                        ))}
-                      </>
-                    );
-                  })()}
-                </select>
-              )}
-              {updateErrors.assigned_to && <p className="text-xs text-red-500">{updateErrors.assigned_to}</p>}
-            </div>
+                        ));
+                      })()}
+                    </select>
+                  </div>
+                  <div className="flex items-center gap-2 pt-1">
+                    <Button type="button" variant="outline" onClick={() => setIsUpdateModalOpen(false)} className="flex-1 h-10">
+                      Cancel
+                    </Button>
+                    <Button
+                      type="submit"
+                      disabled={!updateData.assigned_to || workflowProcessing}
+                      className="flex-1 h-10 font-bold bg-blue-600 hover:bg-blue-700 text-white flex items-center justify-center gap-2"
+                    >
+                      <UserPlus className="size-4" />
+                      {workflowProcessing ? 'Assigning...' : 'Assign'}
+                    </Button>
+                  </div>
+                </form>
+              ) : (
+                <div className="space-y-2.5">
+                  {(selectedTicket.allowed_statuses ?? []).includes('approved') && (
+                    <Button
+                      type="button"
+                      disabled={workflowProcessing}
+                      onClick={() => runDirectAction(selectedTicket, 'approved')}
+                      className="w-full h-11 font-bold bg-emerald-600 hover:bg-emerald-700 text-white flex items-center justify-center gap-2"
+                    >
+                      <CheckCircle2 className="size-4" />
+                      Approve
+                    </Button>
+                  )}
+                  {(selectedTicket.allowed_statuses ?? []).includes('rejected') && (
+                    <Button
+                      type="button"
+                      variant="destructive"
+                      disabled={workflowProcessing}
+                      onClick={() => {
+                        setUpdateData('comment', '');
+                        setPendingReasonStatus('rejected');
+                      }}
+                      className="w-full h-11 font-bold bg-red-600 hover:bg-red-700 text-white flex items-center justify-center gap-2"
+                    >
+                      <XCircle className="size-4" />
+                      Reject
+                    </Button>
+                  )}
+                  {(selectedTicket.allowed_statuses ?? []).includes('in_progress') && selectedTicket.status !== 'done' && (
+                    <Button
+                      type="button"
+                      disabled={workflowProcessing}
+                      onClick={() => runDirectAction(selectedTicket, 'in_progress')}
+                      className="w-full h-11 font-bold bg-blue-600 hover:bg-blue-700 text-white flex items-center justify-center gap-2"
+                    >
+                      <Play className="size-4" />
+                      {selectedTicket.status === 'hold' ? 'Resume In Progress' : 'In Progress'}
+                    </Button>
+                  )}
+                  {(selectedTicket.allowed_statuses ?? []).includes('done') && (
+                    <Button
+                      type="button"
+                      disabled={workflowProcessing}
+                      onClick={() => runDirectAction(selectedTicket, 'done')}
+                      className="w-full h-11 font-bold bg-emerald-600 hover:bg-emerald-700 text-white flex items-center justify-center gap-2"
+                    >
+                      <CheckCircle2 className="size-4" />
+                      Done
+                    </Button>
+                  )}
+                  {(selectedTicket.allowed_statuses ?? []).includes('hold') && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={workflowProcessing}
+                      onClick={() => {
+                        setUpdateData('comment', '');
+                        setPendingReasonStatus('hold');
+                      }}
+                      className="w-full h-11 font-bold border-amber-400 text-amber-700 hover:bg-amber-50 flex items-center justify-center gap-2"
+                    >
+                      <Pause className="size-4" />
+                      Hold
+                    </Button>
+                  )}
+                  {(selectedTicket.allowed_statuses ?? []).includes('escalated') && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={workflowProcessing}
+                      onClick={() => {
+                        setUpdateData('comment', '');
+                        setPendingReasonStatus('escalated');
+                      }}
+                      className="w-full h-11 font-bold border-orange-400 text-orange-700 hover:bg-orange-50 flex items-center justify-center gap-2"
+                    >
+                      <AlertTriangle className="size-4" />
+                      Escalate
+                    </Button>
+                  )}
+                  {selectedTicket.status === 'done' && (selectedTicket.allowed_statuses ?? []).includes('closed') && (
+                    <Button
+                      type="button"
+                      disabled={workflowProcessing}
+                      onClick={() => router.visit(route('tickets.show', selectedTicket.id))}
+                      className="w-full h-11 font-bold bg-emerald-600 hover:bg-emerald-700 text-white flex items-center justify-center gap-2"
+                    >
+                      <CheckCircle2 className="size-4" />
+                      Rate &amp; Close Ticket
+                    </Button>
+                  )}
+                  {selectedTicket.status === 'done' && (selectedTicket.allowed_statuses ?? []).includes('in_progress') && (
+                    <Button
+                      type="button"
+                      variant="destructive"
+                      disabled={workflowProcessing}
+                      onClick={() => {
+                        setUpdateData('comment', '');
+                        setPendingReasonStatus('reject_completion');
+                      }}
+                      className="w-full h-11 font-bold bg-red-600 hover:bg-red-700 text-white flex items-center justify-center gap-2"
+                    >
+                      <XCircle className="size-4" />
+                      Reject Completion
+                    </Button>
+                  )}
+                  {selectedTicket.status !== 'done' && (selectedTicket.allowed_statuses ?? []).includes('closed') && (
+                    <Button
+                      type="button"
+                      disabled={workflowProcessing}
+                      onClick={() => runDirectAction(selectedTicket, 'closed')}
+                      className="w-full h-11 font-bold bg-indigo-600 hover:bg-indigo-700 text-white flex items-center justify-center gap-2"
+                    >
+                      <CheckCircle2 className="size-4" />
+                      Close Ticket
+                    </Button>
+                  )}
 
-            {/* Comment / Reason */}
-            <div className="space-y-1.5">
-              <label className="text-sm font-semibold text-foreground/80">Comment / Reason</label>
-              <Textarea
-                placeholder="Add update note or reason..."
-                value={updateData.comment}
-                onChange={(e) => setUpdateData('comment', e.target.value)}
-                className="min-h-[90px] border-input rounded-lg text-sm placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-primary"
-              />
-              {(updateErrors.comment || (updateErrors as any).reason) && (
-                <p className="text-xs font-semibold text-red-500">{updateErrors.comment || (updateErrors as any).reason}</p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setIsUpdateModalOpen(false)}
+                    className="w-full h-10 mt-1"
+                  >
+                    Cancel
+                  </Button>
+                </div>
               )}
             </div>
-
-            <div className="flex items-center gap-3 pt-2">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setIsUpdateModalOpen(false)}
-                className="flex-1 h-10 font-semibold border-input hover:bg-slate-100 rounded-lg"
-              >
-                Cancel
-              </Button>
-              <Button
-                type="submit"
-                disabled={updatingQuick}
-                className="flex-1 h-10 font-bold bg-primary text-primary-foreground hover:bg-primary/90 transition-colors rounded-lg shadow-sm"
-              >
-                {updatingQuick ? 'Saving...' : 'Update Case'}
-              </Button>
-            </div>
-          </form>
+          )}
         </DialogContent>
       </Dialog>
 

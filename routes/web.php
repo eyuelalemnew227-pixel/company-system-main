@@ -739,7 +739,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
         ->middleware('permission:ticket.status.update|ticket.approve|ticket.reject|ticket.done|ticket.pending|ticket.escalate|ticket.close');
     Route::post('tickets/{ticket}/assign', [\App\Http\Controllers\TicketController::class, 'assign'])
         ->name('tickets.assign')
-        ->middleware('permission:ticket.assign');
+        ->middleware('permission:ticket.assign|ticket.escalate|ticket.status.update|ticket.done|ticket.view.department|ticket.view.all');
     Route::post('tickets/{ticket}/approve-completion', [\App\Http\Controllers\TicketController::class, 'approveCompletion'])
         ->name('tickets.approve-completion')
         ->middleware('permission:ticket.approve|ticket.close|ticket.status.update|ticket.view.own|ticket.view.department|ticket.view.all');

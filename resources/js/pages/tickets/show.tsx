@@ -46,6 +46,10 @@ import {
   Copy,
   ExternalLink,
   MessageCircle,
+  Play,
+  Pause,
+  AlertTriangle,
+  XCircle,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command';
@@ -181,6 +185,7 @@ type PageProps = {
     canUpdatePriority: boolean;
     hasManagerPower: boolean;
     canRequestSparePart: boolean;
+    isAssignee?: boolean;
     canManageTelegram?: boolean;
     canRecordHiringAction?: boolean;
   };
@@ -233,6 +238,80 @@ export default function TicketShow() {
   });
 
   const [isUpdateModalOpen, setIsUpdateModalOpen] = React.useState(false);
+  const [statusReasonModal, setStatusReasonModal] = React.useState<'hold' | 'escalated' | null>(null);
+  const [statusReason, setStatusReason] = React.useState('');
+  const [submittingWorkflow, setSubmittingWorkflow] = React.useState(false);
+  const [assignUserId, setAssignUserId] = React.useState('');
+
+  React.useEffect(() => {
+    setAssignUserId('');
+  }, [ticket.status]);
+
+  const submitDirectStatus = (nextStatus: string, reason?: string) => {
+    setSubmittingWorkflow(true);
+    router.post(
+      route('tickets.status', ticket.id),
+      { status: nextStatus, reason: reason || undefined },
+      {
+        preserveScroll: true,
+        onSuccess: () => {
+          setStatusReasonModal(null);
+          setStatusReason('');
+          setSuccessModal({
+            open: true,
+            title:
+              nextStatus === 'in_progress'
+                ? 'Ticket Marked In Progress'
+                : nextStatus === 'done'
+                ? 'Ticket Marked Done'
+                : nextStatus === 'hold'
+                ? 'Ticket Put On Hold'
+                : nextStatus === 'escalated'
+                ? 'Ticket Escalated'
+                : 'Status Updated Successfully',
+            description:
+              nextStatus === 'escalated'
+                ? 'You can now assign another employee to handle this escalated ticket.'
+                : 'The ticket status has been changed to:',
+            status: nextStatus,
+          });
+        },
+        onError: (errs) => {
+          const msg = Object.values(errs)[0];
+          if (msg) toast.error(String(msg));
+        },
+        onFinish: () => setSubmittingWorkflow(false),
+      }
+    );
+  };
+
+  const submitDirectAssign = () => {
+    if (!assignUserId) return;
+    setSubmittingWorkflow(true);
+    const chosenName = staffOptions.find((s) => String(s.id) === assignUserId)?.name ?? null;
+    router.post(
+      route('tickets.assign', ticket.id),
+      { assigned_to: assignUserId },
+      {
+        preserveScroll: true,
+        onSuccess: () => {
+          setAssignUserId('');
+          setSuccessModal({
+            open: true,
+            title: ticket.status === 'escalated' ? 'Employee Assigned Successfully' : 'Staff Assigned Successfully',
+            description: 'The ticket has been assigned to:',
+            status: 'not_started',
+            assigneeName: chosenName,
+          });
+        },
+        onError: (errs) => {
+          const msg = Object.values(errs)[0];
+          if (msg) toast.error(String(msg));
+        },
+        onFinish: () => setSubmittingWorkflow(false),
+      }
+    );
+  };
 
   React.useEffect(() => {
     if (isUpdateModalOpen) {
@@ -817,23 +896,186 @@ export default function TicketShow() {
             </Card>
 
             {/* Actions Section */}
-            {(abilities.canUpdateStatus || abilities.canAssign || abilities.canRate || abilities.canApproveReject || abilities.canDelete) && (
-              <div className="space-y-4">
-                <h3 className="text-sm font-bold uppercase tracking-wider text-muted-foreground px-1">Actions</h3>
+            <div className="space-y-4">
+              <h3 className="text-sm font-bold uppercase tracking-wider text-muted-foreground px-1">Actions</h3>
 
-                {(abilities.canUpdateStatus || abilities.canAssign || abilities.canApproveReject || (statuses && statuses.length > 0)) && (
-                  <Button
-                    onClick={() => setIsUpdateModalOpen(true)}
-                    className="w-full h-11 text-sm font-bold text-white bg-primary hover:bg-primary/90 transition-colors rounded-lg shadow-sm flex items-center justify-center gap-2"
-                  >
-                    <CheckCircle2 className="size-4" />
-                    Update Case
-                  </Button>
-                )}
+              {/* Step 1: Pending Approval -> Manager sees ONLY Approve and Reject buttons */}
+              {ticket.status === 'pending_approval' && (statuses.includes('approved') || statuses.includes('rejected')) && (
+                <Card className="border-amber-200 bg-amber-50/40 dark:bg-amber-950/20 shadow-sm p-4 space-y-3">
+                  <p className="text-xs font-medium text-muted-foreground">
+                    Review this request. After approving, you will be able to assign a staff member.
+                  </p>
+                  <div className="flex flex-col gap-2">
+                    {statuses.includes('approved') && (
+                      <Button
+                        onClick={() => approveCompletion()}
+                        disabled={submittingWorkflow}
+                        className="w-full h-11 text-sm font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg shadow-sm flex items-center justify-center gap-2"
+                      >
+                        <CheckCircle2 className="size-4" />
+                        Approve
+                      </Button>
+                    )}
+                    {statuses.includes('rejected') && (
+                      <Button
+                        variant="destructive"
+                        onClick={() => rejectCompletion()}
+                        disabled={submittingWorkflow}
+                        className="w-full h-11 text-sm font-bold bg-red-600 hover:bg-red-700 text-white rounded-lg shadow-sm flex items-center justify-center gap-2"
+                      >
+                        <XCircle className="size-4" />
+                        Reject
+                      </Button>
+                    )}
+                  </div>
+                </Card>
+              )}
 
+              {/* Step 2 / Step 4c: Approved or Escalated -> Assign dropdown */}
+              {abilities.canAssign && (ticket.status === 'approved' || ticket.status === 'escalated') && (
+                <Card className="border-blue-200 bg-blue-50/40 dark:bg-blue-950/20 shadow-sm overflow-hidden">
+                  <CardHeader className="p-4 pb-2">
+                    <CardTitle className="text-sm font-bold flex items-center gap-2 text-blue-700 dark:text-blue-300">
+                      <UserPlus className="h-4 w-4" />
+                      {ticket.status === 'escalated' ? 'Assign Escalated Ticket' : 'Assign Staff'}
+                    </CardTitle>
+                    <CardDescription className="text-xs">
+                      {ticket.status === 'escalated'
+                        ? 'Select an employee to take over this escalated ticket.'
+                        : 'Select a staff member to work on this approved ticket.'}
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent className="p-4 pt-2 space-y-3">
+                    <select
+                      className="w-full h-10 rounded-lg border border-input bg-background px-3 py-2 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                      value={assignUserId}
+                      onChange={(e) => setAssignUserId(e.target.value)}
+                    >
+                      <option value="">Select employee...</option>
+                      {staffOptions.map((s) => (
+                        <option key={s.id} value={String(s.id)}>
+                          {s.name} ({s.email})
+                        </option>
+                      ))}
+                    </select>
+                    <Button
+                      onClick={submitDirectAssign}
+                      disabled={!assignUserId || submittingWorkflow}
+                      className="w-full h-10 text-sm font-bold bg-blue-600 hover:bg-blue-700 text-white rounded-lg shadow-sm flex items-center justify-center gap-2"
+                    >
+                      <UserPlus className="size-4" />
+                      {submittingWorkflow ? 'Assigning...' : ticket.status === 'escalated' ? 'Assign Employee' : 'Assign Staff'}
+                    </Button>
+                  </CardContent>
+                </Card>
+              )}
 
+              {/* Step 3: Assigned (not_started) -> Assigned staff sees ONLY In Progress button */}
+              {ticket.status === 'not_started' && statuses.includes('in_progress') && (
+                <Button
+                  onClick={() => submitDirectStatus('in_progress')}
+                  disabled={submittingWorkflow}
+                  className="w-full h-11 text-sm font-bold bg-blue-600 hover:bg-blue-700 text-white rounded-lg shadow-sm flex items-center justify-center gap-2"
+                >
+                  <Play className="size-4" />
+                  In Progress
+                </Button>
+              )}
 
-                {abilities.canUpdatePriority && (
+              {/* Step 4 / 4b: In Progress or Hold -> Assigned staff sees Done, Hold, Escalate (and In Progress to resume from Hold) */}
+              {(ticket.status === 'in_progress' || ticket.status === 'hold') && (statuses.includes('done') || statuses.includes('hold') || statuses.includes('escalated') || statuses.includes('in_progress')) && (
+                <Card className="border-slate-200 shadow-sm p-4 space-y-2.5">
+                  <p className="text-xs font-medium text-muted-foreground">
+                    Update your progress on this ticket:
+                  </p>
+                  {ticket.status === 'hold' && statuses.includes('in_progress') && (
+                    <Button
+                      onClick={() => submitDirectStatus('in_progress')}
+                      disabled={submittingWorkflow}
+                      className="w-full h-10 text-sm font-bold bg-blue-600 hover:bg-blue-700 text-white rounded-lg shadow-sm flex items-center justify-center gap-2"
+                    >
+                      <Play className="size-4" />
+                      Resume In Progress
+                    </Button>
+                  )}
+                  {statuses.includes('done') && (
+                    <Button
+                      onClick={() => submitDirectStatus('done')}
+                      disabled={submittingWorkflow}
+                      className="w-full h-10 text-sm font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg shadow-sm flex items-center justify-center gap-2"
+                    >
+                      <CheckCircle2 className="size-4" />
+                      Done
+                    </Button>
+                  )}
+                  {statuses.includes('hold') && (
+                    <Button
+                      variant="outline"
+                      onClick={() => {
+                        setStatusReason('');
+                        setStatusReasonModal('hold');
+                      }}
+                      disabled={submittingWorkflow}
+                      className="w-full h-10 text-sm font-bold border-amber-400 text-amber-700 hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-950/30 rounded-lg flex items-center justify-center gap-2"
+                    >
+                      <Pause className="size-4" />
+                      Hold
+                    </Button>
+                  )}
+                  {statuses.includes('escalated') && (
+                    <Button
+                      variant="outline"
+                      onClick={() => {
+                        setStatusReason('');
+                        setStatusReasonModal('escalated');
+                      }}
+                      disabled={submittingWorkflow}
+                      className="w-full h-10 text-sm font-bold border-orange-400 text-orange-700 hover:bg-orange-50 dark:text-orange-300 dark:hover:bg-orange-950/30 rounded-lg flex items-center justify-center gap-2"
+                    >
+                      <AlertTriangle className="size-4" />
+                      Escalate
+                    </Button>
+                  )}
+                </Card>
+              )}
+
+              {/* Read-only lock notice for managers during staff execution */}
+              {['not_started', 'in_progress', 'hold'].includes(ticket.status) && statuses.length === 0 && !abilities.canAssign && (
+                <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50 dark:bg-slate-900/50 text-xs text-muted-foreground flex items-start gap-2.5">
+                  <Lock className="h-4 w-4 shrink-0 mt-0.5 text-slate-400" />
+                  <span>
+                    This ticket is currently assigned to{' '}
+                    <strong className="text-foreground">
+                      {currentAssignment?.assignee?.name ?? 'assigned staff'}
+                    </strong>
+                    . Actions are locked to the assigned staff member.
+                  </span>
+                </div>
+              )}
+
+              {/* Read-only notice for non-managers while waiting approval/assignment */}
+              {ticket.status === 'pending_approval' && !statuses.includes('approved') && !statuses.includes('rejected') && (
+                <div className="p-3.5 rounded-lg border border-amber-200 bg-amber-50/40 text-xs text-amber-800 dark:text-amber-300 flex items-start gap-2.5">
+                  <Clock className="h-4 w-4 shrink-0 mt-0.5" />
+                  <span>Waiting for Department Manager approval.</span>
+                </div>
+              )}
+
+              {ticket.status === 'approved' && !abilities.canAssign && (
+                <div className="p-3.5 rounded-lg border border-blue-200 bg-blue-50/40 text-xs text-blue-800 dark:text-blue-300 flex items-start gap-2.5">
+                  <Clock className="h-4 w-4 shrink-0 mt-0.5" />
+                  <span>Approved. Waiting for Department Manager to assign staff.</span>
+                </div>
+              )}
+
+              {ticket.status === 'done' && !statuses.includes('closed') && (
+                <div className="p-3.5 rounded-lg border border-emerald-200 bg-emerald-50/40 text-xs text-emerald-800 dark:text-emerald-300 flex items-start gap-2.5">
+                  <Lock className="h-4 w-4 shrink-0 mt-0.5" />
+                  <span>Work completed. Waiting for the Branch Manager to rate and close this ticket.</span>
+                </div>
+              )}
+
+              {abilities.canUpdatePriority && (
                   <Card className="border-orange-200 shadow-sm overflow-hidden bg-orange-50/20">
                     <CardHeader className="p-4 pb-2">
                       <CardTitle className="text-sm font-bold flex items-center gap-2 text-orange-700">
@@ -882,48 +1124,131 @@ export default function TicketShow() {
                     Delete Ticket
                   </Button>
                 )}
-              </div>
-            )}
+            </div>
           </div>
 
           {/* Secondary Details & History */}
           <div className="space-y-6">
-            {/* Requester Rate & Approve Card when Ticket Status is Done */}
-            {ticket.status === 'done' && abilities.isRequestor && (abilities.canRate || abilities.canApproveReject) && (
-              <Card className="border-2 border-emerald-500 bg-emerald-50/50 dark:bg-emerald-950/40 shadow-lg p-5">
-                <div className="flex items-center gap-2 mb-2">
-                  <CheckCircle2 className="h-6 w-6 text-emerald-600" />
-                  <h3 className="text-base font-bold text-emerald-950 dark:text-emerald-200">Approve Service Completion</h3>
+            {/* Single Rate & Close Card when Ticket Status is Done (Branch Manager / Requestor ONLY) */}
+            {ticket.status === 'done' && statuses.includes('closed') && (
+              <Card className="border-2 border-emerald-500 bg-emerald-50/50 dark:bg-emerald-950/40 shadow-lg p-5 space-y-4">
+                <div>
+                  <div className="flex items-center gap-2 mb-1">
+                    <Star className="h-5 w-5 text-amber-500 fill-amber-400" />
+                    <h3 className="text-base font-bold text-emerald-950 dark:text-emerald-200">Rate &amp; Close Ticket</h3>
+                  </div>
+                  <p className="text-xs text-emerald-800 dark:text-emerald-300 leading-relaxed">
+                    The staff has marked this ticket as done. Please rate the service quality to close the ticket, or reject to reopen it.
+                  </p>
                 </div>
-                <p className="text-xs text-emerald-800 dark:text-emerald-300 mb-4 leading-relaxed">
-                  The technical staff has marked work on this ticket as done. Please rate their service quality and approve completion to finalize this request.
-                </p>
-                <Button
-                  onClick={() => setIsRatingModalOpen(true)}
-                  className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold h-11 gap-2 text-sm shadow-md"
-                >
-                  <Star className="h-4 w-4 fill-white" />
-                  Approve Completion & Rate Technical
-                </Button>
+
+                {/* Inline 1-5 Star Rating */}
+                <div className="space-y-2">
+                  <Label className="text-xs font-semibold text-emerald-950 dark:text-emerald-200">
+                    Service Rating <span className="text-red-500">*</span>
+                  </Label>
+                  <div className="flex items-center gap-2">
+                    {[1, 2, 3, 4, 5].map((star) => (
+                      <button
+                        key={star}
+                        type="button"
+                        onClick={() => setRatingData('stars', star)}
+                        className="p-1 rounded-md transition-transform hover:scale-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+                        aria-label={`Rate ${star} star${star > 1 ? 's' : ''}`}
+                      >
+                        <Star
+                          className={`h-8 w-8 transition-colors ${
+                            star <= ratingData.stars
+                              ? 'text-amber-400 fill-amber-400'
+                              : 'text-slate-300 dark:text-slate-600'
+                          }`}
+                        />
+                      </button>
+                    ))}
+                    {ratingData.stars > 0 && (
+                      <span className="text-xs font-bold text-amber-700 dark:text-amber-300 ml-1">
+                        {ratingData.stars} / 5
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Optional Comment */}
+                <div className="space-y-1.5">
+                  <Label htmlFor="rate-close-comment" className="text-xs font-semibold text-emerald-950 dark:text-emerald-200">
+                    Feedback (Optional)
+                  </Label>
+                  <Textarea
+                    id="rate-close-comment"
+                    placeholder="Share feedback on the completed service..."
+                    value={ratingData.comment}
+                    onChange={(e) => setRatingData('comment', e.target.value)}
+                    className="min-h-[80px] bg-background text-sm"
+                  />
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <Button
+                    type="button"
+                    disabled={ratingData.stars < 1 || submittingWorkflow}
+                    onClick={() => {
+                      setSubmittingWorkflow(true);
+                      router.post(
+                        route('tickets.approve-rate', ticket.id),
+                        { rating: ratingData.stars, comment: ratingData.comment },
+                        {
+                          preserveScroll: true,
+                          onSuccess: () => {
+                            setSuccessModal({
+                              open: true,
+                              title: 'Ticket Rated & Closed',
+                              description: 'Thank you for your feedback. This ticket has been closed.',
+                              status: 'closed',
+                            });
+                          },
+                          onError: (errs) => {
+                            const msg = Object.values(errs)[0];
+                            if (msg) toast.error(String(msg));
+                          },
+                          onFinish: () => setSubmittingWorkflow(false),
+                        }
+                      );
+                    }}
+                    className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold h-11 gap-2 text-sm shadow-md"
+                  >
+                    <CheckCircle2 className="h-4 w-4" />
+                    {submittingWorkflow ? 'Closing...' : 'Rate & Close Ticket'}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    disabled={submittingWorkflow}
+                    onClick={() => rejectCompletion()}
+                    className="sm:w-auto bg-red-600 hover:bg-red-700 text-white font-bold h-11 gap-2 text-sm shadow-md"
+                  >
+                    <XCircle className="h-4 w-4" />
+                    Reject
+                  </Button>
+                </div>
               </Card>
             )}
 
-            {/* Official Close Ticket Card when Done or Approved and user has Close permission */}
-            {(ticket.status === 'done' || ticket.status === 'ticket_approved') && !abilities.isRequestor && ((abilities as any).canClose || abilities.hasManagerPower) && (
+            {/* Official Close Ticket Card when Branch Approved */}
+            {ticket.status === 'ticket_approved' && statuses.includes('closed') && (
               <Card className="border-2 border-indigo-500 bg-indigo-50/50 dark:bg-indigo-950/40 shadow-lg p-5">
                 <div className="flex items-center gap-2 mb-2">
                   <CheckCircle2 className="h-6 w-6 text-indigo-600" />
                   <h3 className="text-base font-bold text-indigo-950 dark:text-indigo-200">Officially Close Ticket</h3>
                 </div>
                 <p className="text-xs text-indigo-800 dark:text-indigo-300 mb-4 leading-relaxed">
-                  Technical work has been completed. As an authorized closer, you can finalize and officially close this case.
+                  Completion has been approved by the requestor. You can now finalize and officially close this case.
                 </p>
                 <Button
                   onClick={() => approveCompletion()}
                   className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold h-11 gap-2 text-sm shadow-md"
                 >
                   <CheckCircle2 className="h-4 w-4" />
-                  Officially Close Ticket
+                  Close Ticket
                 </Button>
               </Card>
             )}
@@ -1341,6 +1666,73 @@ export default function TicketShow() {
               disabled={!rejectReason.trim()}
             >
               Confirm Rejection
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Hold / Escalate Reason Modal */}
+      <Dialog open={statusReasonModal !== null} onOpenChange={(open) => { if (!open) { setStatusReasonModal(null); setStatusReason(''); } }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              {statusReasonModal === 'hold' ? (
+                <>
+                  <Pause className="h-5 w-5 text-amber-600" />
+                  Put Ticket On Hold
+                </>
+              ) : (
+                <>
+                  <AlertTriangle className="h-5 w-5 text-orange-600" />
+                  Escalate Ticket
+                </>
+              )}
+            </DialogTitle>
+            <DialogDescription>
+              {statusReasonModal === 'hold'
+                ? 'Please provide the reason for putting this ticket on hold.'
+                : 'Please provide the reason for escalating this ticket. After escalating, you can assign another employee to handle it.'}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="py-4">
+            <Label htmlFor="workflow-status-reason" className="sr-only">Reason</Label>
+            <Textarea
+              id="workflow-status-reason"
+              placeholder={statusReasonModal === 'hold' ? 'Enter hold reason...' : 'Enter escalation reason...'}
+              value={statusReason}
+              onChange={(e) => setStatusReason(e.target.value)}
+              className="min-h-[120px]"
+              autoFocus
+            />
+          </div>
+          <DialogFooter className="flex sm:justify-between gap-2">
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setStatusReasonModal(null);
+                setStatusReason('');
+              }}
+              className="flex-1 sm:flex-none"
+            >
+              Cancel
+            </Button>
+            <Button
+              onClick={() => {
+                if (!statusReasonModal || !statusReason.trim()) return;
+                submitDirectStatus(statusReasonModal, statusReason.trim());
+              }}
+              className={`flex-1 sm:flex-none font-bold text-white ${
+                statusReasonModal === 'hold'
+                  ? 'bg-amber-600 hover:bg-amber-700'
+                  : 'bg-orange-600 hover:bg-orange-700'
+              }`}
+              disabled={!statusReason.trim() || submittingWorkflow}
+            >
+              {submittingWorkflow
+                ? 'Saving...'
+                : statusReasonModal === 'hold'
+                ? 'Confirm Hold'
+                : 'Confirm Escalation'}
             </Button>
           </DialogFooter>
         </DialogContent>

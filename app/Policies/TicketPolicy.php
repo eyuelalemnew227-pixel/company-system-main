@@ -23,69 +23,81 @@ class TicketPolicy
 
     public function updateStatus(User $user, Ticket $ticket): bool
     {
-        if (in_array($ticket->status?->value, ['closed', 'rejected'], true)) {
+        $statusVal = $ticket->status?->value;
+        if (in_array($statusVal, ['closed', 'rejected'], true)) {
             return false;
         }
 
-        // 1. Current assignee can update status
-        if ($ticket->assignments()->where('is_current', true)->where('assigned_to', $user->id)->exists()) {
-            return true;
-        }
-
-        // 2. Granted status update/approval/close/done permissions or Department Managers
-        if (
-            $user->can('ticket.status.update')
-            || $user->can('ticket.approve')
-            || $user->can('ticket.close')
-            || $user->can('ticket.done')
-            || $user->can('ticket.escalate')
-            || $this->isDepartmentManager($user, $ticket->department_id)
-            || $user->hasRole('Ticket Super Admin')
-            || $user->hasRole('Super Admin')
-        ) {
-            return true;
-        }
-
-        // 3. Requestor can update status if it's 'done' (to approve/reject completion)
-        return (int) $ticket->user_id === (int) $user->id && $ticket->status?->value === 'done';
+        $allowed = app(\App\Services\TicketStatusService::class)->getAvailableStatusesForUser($user, $ticket);
+        return !empty($allowed);
     }
 
     public function assign(User $user, Ticket $ticket): bool
     {
-        return $user->can('ticket.assign')
-            || $this->isDepartmentManager($user, $ticket->department_id)
-            || $user->hasRole('Ticket Super Admin')
-            || $user->hasRole('Super Admin');
+        $statusVal = $ticket->status?->value;
+        if (in_array($statusVal, ['closed', 'rejected', 'pending_approval'], true)) {
+            return false;
+        }
+
+        $isSuperAdmin = $user->hasRole('Ticket Super Admin') || $user->hasRole('Super Admin');
+        if ($isSuperAdmin) {
+            return true;
+        }
+
+        $isManager = $this->isDepartmentManager($user, $ticket->department_id);
+        $isAssignee = $ticket->assignments()->where('is_current', true)->where('assigned_to', $user->id)->exists();
+
+        if ($statusVal === 'approved') {
+            return $isManager || $user->can('ticket.assign');
+        }
+
+        if ($statusVal === 'escalated') {
+            return $isAssignee || $isManager || $user->can('ticket.assign');
+        }
+
+        return false;
     }
 
     public function approveCompletion(User $user, Ticket $ticket): bool
     {
-        if (
-            $user->can('ticket.approve')
-            || $user->can('ticket.close')
-            || $this->isDepartmentManager($user, $ticket->department_id)
-            || $user->hasRole('Ticket Super Admin')
-            || $user->hasRole('Super Admin')
-        ) {
-            return true;
+        $statusVal = $ticket->status?->value;
+        $isSuperAdmin = $user->hasRole('Ticket Super Admin') || $user->hasRole('Super Admin');
+        $isManager = $this->isDepartmentManager($user, $ticket->department_id);
+        $isRequestor = (int) $ticket->user_id === (int) $user->id
+            || ($ticket->requestor_branch_id && $user->employee?->branch_id && (int) $ticket->requestor_branch_id === (int) $user->employee->branch_id);
+
+        if ($statusVal === 'pending_approval') {
+            return $isManager || $isSuperAdmin || $user->can('ticket.approve');
         }
 
-        return (int) $ticket->user_id === (int) $user->id && in_array($ticket->status?->value, ['done', 'ticket_approved'], true);
+        if ($statusVal === 'done') {
+            return $isRequestor;
+        }
+
+        if ($statusVal === 'ticket_approved') {
+            return $isManager || $isSuperAdmin || $user->can('ticket.close');
+        }
+
+        return false;
     }
 
     public function rejectCompletion(User $user, Ticket $ticket): bool
     {
-        if (
-            $user->can('ticket.reject')
-            || $user->can('ticket.status.update')
-            || $this->isDepartmentManager($user, $ticket->department_id)
-            || $user->hasRole('Ticket Super Admin')
-            || $user->hasRole('Super Admin')
-        ) {
-            return true;
+        $statusVal = $ticket->status?->value;
+        $isSuperAdmin = $user->hasRole('Ticket Super Admin') || $user->hasRole('Super Admin');
+        $isManager = $this->isDepartmentManager($user, $ticket->department_id);
+        $isRequestor = (int) $ticket->user_id === (int) $user->id
+            || ($ticket->requestor_branch_id && $user->employee?->branch_id && (int) $ticket->requestor_branch_id === (int) $user->employee->branch_id);
+
+        if ($statusVal === 'pending_approval') {
+            return $isManager || $isSuperAdmin || $user->can('ticket.reject');
         }
 
-        return (int) $ticket->user_id === (int) $user->id && $ticket->status?->value === 'done';
+        if ($statusVal === 'done') {
+            return $isRequestor;
+        }
+
+        return false;
     }
 
     private function isDepartmentManager(User $user, int $departmentId): bool
@@ -120,7 +132,8 @@ class TicketPolicy
     public function rate(User $user, Ticket $ticket): bool
     {
         if (in_array($ticket->status?->value, ['done', 'ticket_approved', 'closed'], true)) {
-            return (int) $ticket->user_id === (int) $user->id || $user->can('ticket.rate');
+            return (int) $ticket->user_id === (int) $user->id
+                || ($ticket->requestor_branch_id && $user->employee?->branch_id && (int) $ticket->requestor_branch_id === (int) $user->employee->branch_id);
         }
         return false;
     }
