@@ -1935,6 +1935,16 @@ class TelegramBotService
 
     public function showTicketDetail(string|int $chatId, int $ticketId): void
     {
+        try {
+            $this->renderTicketDetail($chatId, $ticketId);
+        } catch (\Throwable $e) {
+            Log::error("Telegram showTicketDetail error: {$e->getMessage()}");
+            $this->sendMessage($chatId, "⚠️ Failed to load ticket details. Please try again.");
+        }
+    }
+
+    private function renderTicketDetail(string|int $chatId, int $ticketId): void
+    {
         $user = $this->resolveUserFromChatId($chatId);
         if (!$user) {
             $this->sendMessage($chatId, "⚠️ Account not linked.");
@@ -2026,7 +2036,22 @@ class TelegramBotService
 
     public function getAvailableStatusesForUser(User $user, Ticket $ticket): array
     {
-        return $this->statusService->getAvailableStatusesForUser($user, $ticket);
+        $statusService = app(TicketStatusService::class);
+        $available = $statusService->getAvailableStatusesForUser($user, $ticket);
+
+        $abilities = $ticket->getAbilities($user);
+        $statusVal = is_object($ticket->status) ? $ticket->status->value : (string) $ticket->status;
+        if (!empty($abilities['hasManagerPower']) && !in_array($statusVal, ['closed', 'rejected'], true)) {
+            $current = $ticket->status instanceof TicketStatus
+                ? $ticket->status
+                : TicketStatus::from($statusVal);
+            $available = array_values(array_unique(array_merge(
+                $available,
+                $statusService->getAllowedTransitions($current)
+            )));
+        }
+
+        return $available;
     }
 
     public function getNextStatusButtons(Ticket $ticket, User $user): array
